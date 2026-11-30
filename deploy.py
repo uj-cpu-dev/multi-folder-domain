@@ -159,6 +159,9 @@ HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$"
 )
 FOLDER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,38}$")
+# S3 bucket names: 3-63 characters, lowercase, digits, dots and dashes.
+# Checked for shape only -- whether it exists is the app's business.
+BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 SKIP_DIRS = {"scripts", "__pycache__", "node_modules", ".git", ".github"}
 
 ec2 = boto3.client("ec2", region_name=REGION)
@@ -265,6 +268,16 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
             problems.append((name, f"port {data.get('port')!r} is not a number between 1 and 65535", "broken"))
             continue
 
+        # Optional. A folder that needs to keep something puts it in a
+        # bucket rather than on the disk, so a rebuilt container loses
+        # nothing. A typo is caught here instead of deploying a
+        # container pointed at a bucket that does not exist.
+        bucket = str(data.get("s3BucketName", "")).strip()
+        if bucket and not BUCKET_RE.match(bucket):
+            problems.append((name, f"s3BucketName '{bucket}' is not a valid "
+                                   "bucket name", "broken"))
+            continue
+
         has_dockerfile = (folder / "Dockerfile").exists()
         if not has_dockerfile and not (folder / "index.html").exists():
             problems.append((name, "no index.html and no Dockerfile — needs one or the other", "broken"))
@@ -277,6 +290,7 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
                 "domain": domain,
                 "aliases": aliases,
                 "port": port,
+                "s3_bucket": bucket,
                 "own_dockerfile": has_dockerfile,
             }
         )
@@ -413,6 +427,10 @@ def build_compose(sites: list[dict[str, Any]], caddyfile: str = "") -> str:
             "    networks: [mfd-net]",
             "    expose:",
             f'      - "{port}"',
+            # Only the bucket name. Credentials come from the instance
+            # role, so there is no secret to pass or to leak.
+            *(["    environment:", f'      S3_BUCKET: "{site["s3_bucket"]}"']
+              if site.get("s3_bucket") else []),
             "    healthcheck:",
             f'      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:{port}/ >/dev/null 2>&1 || exit 1"]',
             "      interval: 20s",
@@ -682,7 +700,8 @@ def ensure_instance(sg_id: str, profile_name: str, plan: bool) -> dict[str, Any]
         "SecurityGroupIds": [sg_id],
         "IamInstanceProfile": {"Name": profile_name},
         "UserData": USER_DATA,
-        "MetadataOptions": {"HttpTokens": "required"},  # IMDSv2 only
+        "MetadataOptions": {"HttpTokens": "required",
+                            "HttpPutResponseHopLimit": 2},  # IMDSv2 only
         "BlockDeviceMappings": [
             {
                 "DeviceName": "/dev/sda1",
@@ -716,6 +735,43 @@ def ensure_instance(sg_id: str, profile_name: str, plan: bool) -> dict[str, Any]
 # ----------------------------------------------------------------------------
 # 6. Elastic IP
 # ----------------------------------------------------------------------------
+
+def ensure_container_credentials(instance_id: str, plan: bool) -> None:
+    """Let a container read the instance role.
+
+    A container is one network hop further out than the host. The metadata
+    hop limit defaults to 1, which lets the HOST read the role while a
+    CONTAINER cannot -- so the role looks right in the console and every
+    AWS call from inside a container fails anyway.
+
+    Raising it to 2 takes effect at once and needs no restart. Only called
+    when a folder actually names a bucket.
+    """
+    step("Metadata access for containers")
+    try:
+        opts = ec2.describe_instances(InstanceIds=[instance_id])[
+            "Reservations"][0]["Instances"][0].get("MetadataOptions", {})
+    except (ClientError, IndexError, KeyError):
+        log("could not read the metadata options — leaving them alone")
+        return
+    hops = int(opts.get("HttpPutResponseHopLimit", 1) or 1)
+    if hops >= 2:
+        log(f"hop limit is {hops} — a container can reach the instance role")
+        return
+    if plan:
+        log(f"would raise the metadata hop limit from {hops} to 2")
+        return
+    try:
+        ec2.modify_instance_metadata_options(
+            InstanceId=instance_id,
+            HttpPutResponseHopLimit=2,
+            HttpTokens="required",
+        )
+        log(f"raised the metadata hop limit from {hops} to 2")
+    except ClientError as exc:
+        log(f"could not raise it ({exc.response['Error']['Code']}) — the sender")
+        log("will not be able to read the bucket until this is 2")
+
 
 def ensure_elastic_ip(instance_id: str, plan: bool) -> str:
     step("Elastic IP")
@@ -1337,6 +1393,8 @@ def main() -> None:
     inst = ensure_instance(sg_id, profile, args.plan)
     instance_id = inst["InstanceId"]
     public_ip = ensure_elastic_ip(instance_id, args.plan)
+    if any(s.get("s3_bucket") for s in sites):
+        ensure_container_credentials(instance_id, args.plan)
 
     caddyfile = build_caddyfile(sites)
     compose = build_compose(sites, caddyfile)
