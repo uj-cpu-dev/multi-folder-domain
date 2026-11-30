@@ -8,6 +8,6 @@
   "acme_staging": false,
   "manage_dns": false,
   "fail_on_skipped": true,
-  "server_off": true,
+  "server_off": false,
   "admin_cidr": ""
 }

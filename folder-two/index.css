@@ -1,78 +1,2621 @@
-:root {
-  --bg: #f6f7f9;
-  --card: #ffffff;
-  --ink: #16181d;
-  --muted: #5c6370;
-  --line: #e4e7ec;
-  --accent: #2f6fed;
-  --radius: 14px;
-}
+/* ============================================================
+   MERIDIAN — demo crypto trading interface
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #101216;
-    --card: #181b21;
-    --ink: #e9ecf1;
-    --muted: #9aa3b2;
-    --line: #272b33;
-    --accent: #6f9bff;
+   The palette is measured, not guessed. Sampling the reference
+   mock pixel by pixel gave:
+
+     page       #0a0e18   a near-black with a blue-violet cast (hue ~225)
+     card       #10141f   one step up, same hue
+     raised     #171c28   two steps up, same hue
+     accent     #9be2a1   a PALE mint — half the chroma of a lime
+     accent use 0.26% of the canvas
+
+   That last number is the whole design. The green is a pill
+   border, one word per section label, a small button and the
+   stat figures. Nothing else. The colour on the page comes from
+   the coin discs, which carry their own brand hues.
+
+   So: no gradient wash, no aurora, no grain, no glow, no glass.
+   Flat surfaces, one hairline border, and a lot of air. This
+   look is made by subtraction.
+   ============================================================ */
+
+@layer reset, tokens, base, parts, landing, login, app, views, motion;
+
+/* ---------- reset ---------- */
+@layer reset {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  * {
+    margin: 0;
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  svg {
+    display: block;
+  }
+  button,
+  input,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+  ul,
+  ol {
+    list-style: none;
+    padding: 0;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .sprite {
+    position: absolute;
+    inline-size: 0;
+    block-size: 0;
+    overflow: hidden;
   }
 }
 
-* { box-sizing: border-box; }
+/* ---------- tokens ---------- */
+@layer tokens {
+  :root {
+    --bg: #0a0e18;
+    --surface: #10141f;
+    --raised: #171c28;
+    --line: #1e2432;
+    --line-2: #2a3142;
 
-body {
-  margin: 0;
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: var(--bg);
-  color: var(--ink);
-  font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mint: #9be2a1;
+    --amber: #f7931a; /* already in the palette — the Bitcoin disc */
+    --amber-ink: #2a1603; /* text that sits ON amber */
+    --amber-dim: #9a5600; /* amber dark enough to read on a white page */
+    --mint-ink: #0a1a0e; /* text that sits ON mint */
+    --mint-dim: #6fbd79; /* mint one step down, for light mode text */
+
+    --ink: #f5f7fa;
+    --ink-dim: #a2aab9;
+    --ink-faint: #7a8294;
+
+    --up: var(--mint);
+    --down: #e8766b;
+
+    --r-sm: 10px;
+    --r: 14px;
+    --r-lg: 20px;
+    --r-xl: 26px;
+    --shell: 1240px;
+    --pad: clamp(16px, 2.4vw, 36px);
+    --gap: clamp(10px, 1vw, 16px);
+
+    --sans:
+      "Instrument Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --ease: cubic-bezier(0.2, 0.7, 0.25, 1);
+
+    color-scheme: dark;
+  }
+
+  /* The reference has no light mode, and neither does this by default:
+     the near-black IS the design. Light is the same discipline inverted —
+     a near-white page, one hairline, and a mint dark enough to read as
+     text — but it only applies when the toggle explicitly asks for it,
+     never from the operating system's appearance setting. */
+  :root[data-theme="light"] {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --raised: #ffffff;
+    --line: #e3e6ec;
+    --line-2: #d2d7e0;
+    --mint: #8ad694;
+    --amber: #d97706;
+    --amber-ink: #1b0e02;
+    --amber-dim: #9a5600;
+    --mint-ink: #0a1a0e;
+    --mint-dim: #2a7137;
+    --ink: #10131b;
+    --ink-dim: #4d5565;
+    --ink-faint: #656d7c;
+    --down: #c4453a;
+    color-scheme: light;
+  }
+
+  /* Mint as a FILL is #9be2a1. Mint as small TEXT needs to survive a
+     white background, where the pale version measures about 1.9:1.
+     --mint-txt is the same colour at whatever lightness reads in the
+     current theme; in dark mode that is the pale mint itself. */
+  :root {
+    --mint-txt: var(--mint);
+  }
+  :root[data-theme="light"] {
+    --mint-txt: var(--mint-dim);
+  }
+
+  /* Same rule for the second accent. #f7931a on near-black measures
+     8.4:1; on a white page it measures 2.9:1, so light mode gets the
+     burnt version instead. */
+  :root {
+    --amber-txt: var(--amber);
+  }
+  :root[data-theme="light"] {
+    --amber-txt: var(--amber-dim);
+  }
 }
 
-.card {
-  width: 100%;
-  max-width: 560px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 32px;
+/* ---------- base ---------- */
+@layer base {
+  body {
+    margin: 0;
+    min-block-size: 100dvh;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  /* The backdrop. Glass has to have something to blur or it is just a
+     flat panel with extra cost. These two blooms are the existing mint
+     and a cool slate, kept dark enough that the page still reads as
+     near-black — they exist to be picked up, not to be seen. */
+  .field-bg {
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .field-bg i {
+    position: absolute;
+    display: block;
+    border-radius: 50%;
+    filter: blur(110px);
+  }
+  .field-bg i:nth-child(1) {
+    inline-size: 46vw;
+    block-size: 46vw;
+    inset: -16vw -10vw auto auto;
+    background: radial-gradient(circle, var(--mint), transparent 68%);
+    opacity: 0.11;
+  }
+  .field-bg i:nth-child(2) {
+    inline-size: 52vw;
+    block-size: 52vw;
+    inset: auto auto -22vw -14vw;
+    background: radial-gradient(circle, #4a6aa8, transparent 70%);
+    opacity: 0.14;
+  }
+  .field-bg i:nth-child(3) {
+    inline-size: 38vw;
+    block-size: 38vw;
+    inset: 34% auto auto 44%;
+    background: radial-gradient(circle, var(--amber), transparent 70%);
+    opacity: 0.09;
+  }
+  /* The glow the orbit sits in. It belongs out here rather than inside the
+     hero: a blurred element sharing a stacking context with 3D-transformed
+     siblings gets its painting torn into rectangles where they overlap,
+     and that put a pale square behind every coin. Out here it is a fixed
+     layer at z-index -2 with nothing to interleave with. */
+  .field-bg i:nth-child(4) {
+    inline-size: 34vw;
+    block-size: 34vw;
+    inset: 10% 4% auto auto;
+    background: radial-gradient(circle, var(--mint), transparent 66%);
+    opacity: 0.13;
+  }
+  @media (max-width: 900px) {
+    .field-bg i:nth-child(4) {
+      inline-size: 70vw;
+      block-size: 70vw;
+      inset: 26% auto auto -8%;
+      opacity: 0.1;
+    }
+  }
+  :root[data-theme="light"] .field-bg i:nth-child(1) {
+    opacity: 0.16;
+  }
+  :root[data-theme="light"] .field-bg i:nth-child(2) {
+    opacity: 0.13;
+  }
+  :root[data-theme="light"] .field-bg i:nth-child(3) {
+    opacity: 0.08;
+  }
+  :root[data-theme="light"] .field-bg i:nth-child(4) {
+    opacity: 0.17;
+  }
+
+  /* a hairline grid, barely there, so the blur has structure to find */
+  .field-grid {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(
+        to right,
+        rgba(255, 255, 255, 0.028) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        rgba(255, 255, 255, 0.028) 1px,
+        transparent 1px
+      );
+    background-size: 68px 68px;
+    mask-image: radial-gradient(
+      ellipse 110% 80% at 50% 0%,
+      #000 10%,
+      transparent 78%
+    );
+  }
+  :root[data-theme="light"] .field-grid {
+    background-image:
+      linear-gradient(to right, rgba(16, 19, 27, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(16, 19, 27, 0.045) 1px, transparent 1px);
+  }
+
+  h1,
+  h2,
+  h3 {
+    line-height: 1.08;
+    letter-spacing: -0.035em;
+    font-weight: 500;
+  }
+  ::selection {
+    background: var(--mint);
+    color: var(--mint-ink);
+  }
+  :focus-visible {
+    outline: 2px solid var(--mint);
+    outline-offset: 3px;
+    border-radius: 6px;
+  }
+  .shell {
+    inline-size: min(var(--shell), 100% - var(--pad) * 2);
+    margin-inline: auto;
+  }
+
+  .demo {
+    text-align: center;
+    padding: 8px 16px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    color: var(--ink-faint);
+    background: var(--bg);
+    border-block-end: 1px solid var(--line);
+  }
 }
 
-.eyebrow {
-  margin: 0 0 4px;
-  font-size: 12px;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--accent);
+/* ---------- shared parts ---------- */
+@layer parts {
+  /* ── GLASS ───────────────────────────────────────────────────────
+     Four ingredients, and the order matters:
+       1. a translucent fill that is lighter at the top than the bottom
+       2. backdrop-filter, to actually refract what's behind it
+       3. a 1px highlight on the TOP inside edge — this is the single
+          detail that reads as "glass" rather than "transparent box"
+       4. a wide, soft, very dark drop shadow so it floats
+     Light mode flips 1 and 3: white fill, darker hairline.          */
+  .glass {
+    position: relative;
+    isolation: isolate;
+    background:
+      linear-gradient(
+        to bottom,
+        rgba(255, 255, 255, 0.055),
+        rgba(255, 255, 255, 0.018)
+      ),
+      var(--surface);
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    backdrop-filter: blur(26px) saturate(1.7);
+    -webkit-backdrop-filter: blur(26px) saturate(1.7);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.11),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+      0 24px 48px -28px rgba(0, 0, 0, 0.85);
+  }
+  /* the specular sheen — one soft bloom in the top-left, no animation */
+  .glass::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    background: radial-gradient(
+      120% 90% at 8% 0%,
+      rgba(255, 255, 255, 0.07),
+      transparent 58%
+    );
+  }
+  :root[data-theme="light"] .glass {
+    background:
+      linear-gradient(
+        to bottom,
+        rgba(255, 255, 255, 0.92),
+        rgba(255, 255, 255, 0.72)
+      ),
+      var(--surface);
+    border-color: rgba(16, 19, 27, 0.09);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.9),
+      0 18px 40px -26px rgba(16, 19, 27, 0.35);
+  }
+  :root[data-theme="light"] .glass::before {
+    background: radial-gradient(
+      120% 90% at 8% 0%,
+      rgba(255, 255, 255, 0.8),
+      transparent 58%
+    );
+  }
+
+  /* the shape signature — one cut corner, used on brand tiles only,
+     never on anything holding data it could clip */
+  .notch {
+    clip-path: polygon(0 0, calc(100% - 34px) 0, 100% 34px, 100% 100%, 0 100%);
+  }
+
+  /* a small round control: ⓘ, expand, and the action pills all share it */
+  .mini {
+    inline-size: 22px;
+    block-size: 22px;
+    border-radius: 50%;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border: 0;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--ink-faint);
+    transition:
+      background 0.2s var(--ease),
+      color 0.2s var(--ease);
+  }
+  .mini:hover {
+    background: rgba(255, 255, 255, 0.13);
+    color: var(--ink);
+  }
+  @media (pointer: coarse) {
+    .mini {
+      inline-size: 32px;
+      block-size: 32px;
+    }
+  }
+  .mini svg {
+    inline-size: 13px;
+    block-size: 13px;
+  }
+  :root[data-theme="light"] .mini {
+    background: rgba(16, 19, 27, 0.05);
+  }
+  :root[data-theme="light"] .mini:hover {
+    background: rgba(16, 19, 27, 0.1);
+  }
+
+  /* ── the action row, straight from the reference: the three things
+        you'd actually do, one tap under the number ── */
+  .acts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-block-start: 16px;
+  }
+  .acts button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 11px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--ink);
+    background: linear-gradient(
+      to bottom,
+      rgba(255, 255, 255, 0.07),
+      rgba(255, 255, 255, 0.025)
+    );
+    backdrop-filter: blur(14px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    transition:
+      background 0.2s var(--ease),
+      translate 0.2s var(--ease);
+  }
+  .acts button:hover {
+    background: rgba(255, 255, 255, 0.12);
+    translate: 0 -1px;
+  }
+  .acts button svg {
+    inline-size: 15px;
+    block-size: 15px;
+    color: var(--mint-txt);
+  }
+  .acts button.is-key {
+    background: var(--mint);
+    color: var(--mint-ink);
+    border-color: transparent;
+    font-weight: 600;
+  }
+  .acts button.is-key svg {
+    color: var(--mint-ink);
+  }
+  .acts button.is-key:hover {
+    background: color-mix(in srgb, var(--mint) 88%, white);
+  }
+  /* money out gets the warm accent, money in the cool one — the pair is
+     what makes the row read at a glance rather than three grey buttons. */
+  .acts button.is-warm {
+    background: var(--amber);
+    color: var(--amber-ink);
+    border-color: transparent;
+    font-weight: 500;
+  }
+  .acts button.is-warm svg {
+    color: var(--amber-ink);
+  }
+  .acts button.is-warm:hover {
+    background: color-mix(in srgb, var(--amber) 88%, white);
+  }
+  /* :not() is doing real work here — without it this rule outweighs
+     .is-key / .is-warm and strips the two filled buttons in light mode. */
+  :root[data-theme="light"] .acts button:not(.is-key):not(.is-warm) {
+    border-color: rgba(16, 19, 27, 0.1);
+    background: linear-gradient(to bottom, #fff, rgba(255, 255, 255, 0.75));
+  }
+  @media (max-width: 420px) {
+    .acts button span {
+      display: none;
+    }
+  }
+
+  /* the signature label: small grey line with exactly one mint word */
+  .eyebrow,
+  .card__k {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-faint);
+  }
+  .eyebrow .hl,
+  .hl {
+    color: var(--mint-txt);
+  }
+  .eyebrow--mid {
+    text-align: center;
+  }
+  .card__k {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .h1 {
+    font-size: clamp(2.35rem, 6.6vw, 4.1rem);
+    font-weight: 600;
+  }
+  /* The reference alternates weight AND colour across one headline:
+     a quiet half, a mint half, a solid half. That mix is most of the life. */
+  .h1 .q,
+  .h2 .q {
+    color: var(--ink-dim);
+    font-weight: 300;
+  }
+  .h1 .hl,
+  .h2 .hl {
+    color: var(--mint-txt);
+    font-weight: 600;
+    text-shadow: 0 0 40px color-mix(in srgb, var(--mint) 30%, transparent);
+  }
+  :root[data-theme="light"] .h1 .hl,
+  :root[data-theme="light"] .h2 .hl {
+    text-shadow: none;
+  }
+  .h2 {
+    font-weight: 600;
+  }
+  .h2 {
+    font-size: clamp(1.75rem, 3.4vw, 2.65rem);
+  }
+  .lede {
+    color: var(--ink-dim);
+    font-size: clamp(0.98rem, 0.5vw + 0.86rem, 1.06rem);
+    max-inline-size: 52ch;
+  }
+  .head {
+    position: relative;
+    display: grid;
+    gap: 12px;
+    margin-block-end: clamp(24px, 3.4vw, 42px);
+  }
+  /* The oversized word sitting behind the real heading. Set from a
+     data attribute so the markup stays readable and screen readers
+     never meet it twice. */
+  .head[data-ghost]::before {
+    content: attr(data-ghost);
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+    white-space: nowrap;
+    inset-block-start: -0.52em;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    font-size: clamp(3.6rem, 11vw, 8.5rem);
+    font-weight: 700;
+    letter-spacing: -0.055em;
+    line-height: 1;
+    color: color-mix(in srgb, var(--mint) 11%, transparent);
+  }
+  .head:not(.head--mid)[data-ghost]::before {
+    inset-inline-start: -0.04em;
+    translate: 0 0;
+  }
+  :root[data-theme="light"] .head[data-ghost]::before {
+    color: color-mix(in srgb, var(--mint-dim) 13%, transparent);
+  }
+  @media (max-width: 620px) {
+    .head[data-ghost]::before {
+      display: none;
+    }
+  }
+  .head--mid {
+    justify-items: center;
+    text-align: center;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 16px 7px 12px;
+    border-radius: 999px;
+    font-size: 13.5px;
+    border: 1px solid color-mix(in srgb, var(--mint) 38%, transparent);
+    background: color-mix(in srgb, var(--mint) 7%, transparent);
+    color: var(--mint-txt);
+  }
+  .pill__dot {
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: var(--mint);
+    box-shadow: 0 0 10px 1px color-mix(in srgb, var(--mint) 85%, transparent);
+  }
+
+  /* the logo link measured 28px tall; padding lifts the hit area without
+     moving anything, since the flex row centres it either way */
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding-block: 7px;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.035em;
+    flex: none;
+  }
+  .brand__mark {
+    inline-size: 24px;
+    block-size: 24px;
+    color: var(--mint-txt);
+  }
+  .brand__mark svg {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+  .brand--sm {
+    font-size: 16px;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 12px 24px;
+    border-radius: 999px;
+    cursor: pointer;
+    border: 1px solid var(--line-2);
+    background: transparent;
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background 0.2s var(--ease),
+      border-color 0.2s var(--ease),
+      color 0.2s var(--ease);
+  }
+  .btn:hover {
+    background: var(--raised);
+    border-color: var(--line-2);
+  }
+  /* the mint button: a small pale fill with near-black ink. no glow. */
+  .btn--mint {
+    background: var(--mint);
+    color: var(--mint-ink);
+    border-color: transparent;
+    font-weight: 600;
+    box-shadow: 0 0 34px -8px color-mix(in srgb, var(--mint) 70%, transparent);
+  }
+  .btn--mint:hover {
+    background: color-mix(in srgb, var(--mint) 86%, white);
+    color: var(--mint-ink);
+  }
+  .btn--quiet {
+    color: var(--ink-dim);
+  }
+  .btn--quiet:hover {
+    color: var(--ink);
+  }
+  .btn--sm {
+    padding: 9px 18px;
+    font-size: 14px;
+  }
+  .btn--full {
+    inline-size: 100%;
+  }
+
+  .icon-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 38px;
+    block-size: 38px;
+    border-radius: 999px;
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--ink-dim);
+    transition:
+      background 0.2s var(--ease),
+      color 0.2s var(--ease);
+  }
+  .icon-btn:hover {
+    background: var(--raised);
+    color: var(--ink);
+  }
+  .icon-btn svg {
+    inline-size: 17px;
+    block-size: 17px;
+  }
+  .icons {
+    display: grid;
+    inline-size: 17px;
+    block-size: 17px;
+  }
+  .icons svg {
+    grid-area: 1/1;
+    inline-size: 100%;
+    block-size: 100%;
+    transition: opacity 0.25s var(--ease);
+  }
+  .ic-moon {
+    opacity: 0;
+  }
+  :root[data-theme="light"] .ic-moon {
+    opacity: 1;
+  }
+  :root[data-theme="light"] .ic-sun {
+    opacity: 0;
+  }
+
+  /* A filled disc in the coin's own brand colour. This is where the page
+     gets its colour from — not from the interface. */
+  .coin {
+    inline-size: 34px;
+    block-size: 34px;
+    border-radius: 50%;
+    flex: none;
+    display: grid;
+    place-items: center;
+    background: var(--tone, var(--raised));
+    color: #fff;
+  }
+  .coin svg {
+    inline-size: 18px;
+    block-size: 18px;
+  }
+  .coin--sm {
+    inline-size: 28px;
+    block-size: 28px;
+  }
+  .coin--sm svg {
+    inline-size: 15px;
+    block-size: 15px;
+  }
+  .coin--lg {
+    inline-size: 40px;
+    block-size: 40px;
+  }
+  .coin--lg svg {
+    inline-size: 21px;
+    block-size: 21px;
+  }
+
+  .chg {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .chg.up {
+    color: var(--mint-txt);
+  }
+  .chg.down {
+    color: var(--down);
+  }
+  .chg i {
+    font-style: normal;
+    font-size: 9px;
+  }
+
+  .amt {
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+  }
+  .amt .c {
+    font-size: 0.56em;
+    color: var(--ink-faint);
+    letter-spacing: 0;
+  }
+
+  .seeall {
+    border: 0;
+    background: none;
+    cursor: pointer;
+    font-size: 13px;
+    padding: 7px 9px;
+    margin: -7px -9px; /* hit area, no layout shift */
+    color: var(--ink-faint);
+    transition: color 0.2s var(--ease);
+  }
+  .seeall:hover {
+    color: var(--ink);
+  }
+
+  .field {
+    display: grid;
+    gap: 7px;
+    min-inline-size: 0;
+  }
+  .field__l {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  .field__i {
+    inline-size: 100%;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 15px;
+    font-family: inherit;
+    transition: border-color 0.2s var(--ease);
+  }
+  .field__i:focus {
+    outline: none;
+    border-color: color-mix(in srgb, var(--mint) 60%, transparent);
+  }
+
+  .toast {
+    position: fixed;
+    inset-block-end: 24px;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    z-index: 80;
+    padding: 12px 22px;
+    border-radius: 999px;
+    background: var(--mint);
+    color: var(--mint-ink);
+    font-weight: 600;
+    font-size: 14.5px;
+  }
+  .toast[hidden] {
+    display: none;
+  }
 }
 
-h1 { margin: 0 0 12px; font-size: 30px; line-height: 1.2; }
+/* ---------- landing ---------- */
+@layer landing {
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav__in {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    block-size: 70px;
+  }
+  .nav__links {
+    display: flex;
+    gap: 6px;
+    margin-inline: auto;
+    font-size: 14.5px;
+  }
+  .nav__links a {
+    padding: 8px 14px;
+    border-radius: 999px;
+    color: var(--ink-dim);
+    transition: color 0.2s var(--ease);
+  }
+  .nav__links a {
+    position: relative;
+  }
+  .nav__links a:hover {
+    color: var(--ink);
+  }
+  .nav__links a.is-on {
+    color: var(--ink);
+  }
+  .nav__links a.is-on::after {
+    content: "";
+    position: absolute;
+    inset-inline: 14px;
+    inset-block-end: -1px;
+    block-size: 2px;
+    border-radius: 2px;
+    background: var(--mint);
+    box-shadow: 0 0 12px 1px color-mix(in srgb, var(--mint) 75%, transparent);
+  }
+  .nav__act {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+  }
+  @media (max-width: 920px) {
+    .nav__links {
+      display: none;
+    }
+    .nav__act {
+      margin-inline-start: auto;
+    }
+  }
+  /* at 320 the brand, the toggle and the button added up to 339px */
+  @media (max-width: 400px) {
+    .nav__in {
+      gap: 10px;
+      block-size: 64px;
+    }
+    .nav__act {
+      gap: 7px;
+    }
+    .nav__act .btn--sm {
+      padding: 9px 13px;
+      font-size: 13px;
+    }
+    .brand {
+      font-size: 16px;
+      gap: 7px;
+    }
+    .brand__mark {
+      inline-size: 21px;
+      block-size: 21px;
+    }
+  }
 
-.lede { margin: 0 0 24px; color: var(--muted); }
+  .hero {
+    position: relative;
+    overflow: clip;
+  }
+  .hero__in {
+    padding-block: clamp(44px, 6vw, 92px);
+    display: grid;
+    grid-template-columns: minmax(0, 1.16fr) minmax(0, 0.84fr);
+    gap: clamp(24px, 3vw, 44px);
+    align-items: center;
+  }
+  @media (max-width: 900px) {
+    .hero__in {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .hero__copy {
+    display: grid;
+    justify-items: start;
+    gap: 24px;
+  }
+  .hero__act {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-block-start: 4px;
+  }
 
-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .9em;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 1px 5px;
+  /* ── the orbit ─────────────────────────────────────────────────
+        Coins travel an ellipse around a fixed core, each wired back to
+        the middle by a spoke. It is a flat scene: depth comes from
+        scale, fade and paint order, all computed per frame in
+        script.js. The first build used real CSS 3D and read the same,
+        right up until a coin crossed the ring — a flat element sharing
+        a preserve-3d context with 3D siblings gets its layer torn into
+        rectangles where they overlap, and no amount of tuning shadows
+        or masks fixes that. Flat and explicit is the cheaper truth. */
+  .stage {
+    display: grid;
+    place-items: center end;
+  }
+
+  .orbit {
+    /* Fluid, not stepped: at a fixed 580px the ring ran off the right
+       edge everywhere between 1150 and 1440, which a fixed breakpoint
+       would only have patched at the two widths I happened to test. */
+    --size: min(580px, 38vw); /* every other number derives from this */
+    --chip: calc(
+      var(--size) * 0.128
+    ); /* coin diameter                        */
+    position: relative;
+    inline-size: var(--size);
+    block-size: var(--size);
+    isolation: isolate; /* keeps the z-indexes below to itself  */
+  }
+
+  /* the ring and the spokes, one SVG in a 0–100 space so every number
+     in the script is a percentage of the box */
+  .orbit__wires {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    inline-size: 100%;
+    block-size: 100%;
+    overflow: visible;
+  }
+  .orbit__ring {
+    fill: none;
+    stroke: color-mix(in srgb, var(--mint) 26%, transparent);
+    stroke-width: 0.3;
+    vector-effect: non-scaling-stroke;
+  }
+  /* pale mint all but vanishes on a white page */
+  :root[data-theme="light"] .orbit__ring {
+    stroke: color-mix(in srgb, var(--mint-dim) 42%, transparent);
+    stroke-width: 0.5;
+  }
+  :root[data-theme="light"] .orbit__comet {
+    stroke: var(--mint-dim);
+  }
+  /* a bright arc chasing round the ring — dash offset is animated in js */
+  /* No non-scaling-stroke here on purpose: it would make the dash
+     lengths screen-relative, so the single chasing arc became a dotted
+     line. User units keep one dash, and js sizes it from the ellipse's
+     real length. */
+  .orbit__comet {
+    fill: none;
+    stroke: var(--mint);
+    stroke-width: 0.42;
+    stroke-linecap: round;
+  }
+  .orbit__spoke {
+    stroke-width: 1.4;
+    vector-effect: non-scaling-stroke;
+    stroke-linecap: round;
+  }
+
+  /* ── the thing in the middle ── */
+  .orbit__core {
+    position: absolute;
+    z-index: 5;
+    inset-block-start: 50%;
+    inset-inline-start: 50%;
+    inline-size: calc(var(--size) * 0.225);
+    aspect-ratio: 1;
+    translate: -50% -50%;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    color: var(--mint-txt);
+    background:
+      radial-gradient(
+        circle at 34% 26%,
+        rgba(255, 255, 255, 0.2),
+        transparent 54%
+      ),
+      radial-gradient(
+        circle at 50% 56%,
+        color-mix(in srgb, var(--mint) 30%, transparent),
+        transparent 72%
+      ),
+      var(--raised);
+    border: 1px solid color-mix(in srgb, var(--mint) 46%, transparent);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.2),
+      inset 0 0 36px -6px color-mix(in srgb, var(--mint) 40%, transparent),
+      0 0 40px -6px color-mix(in srgb, var(--mint) 44%, transparent),
+      0 30px 60px -34px #000;
+  }
+  .orbit__core > svg {
+    inline-size: 54%;
+    block-size: 54%;
+  }
+  .orbit__pulse {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    border: 1px solid color-mix(in srgb, var(--mint) 42%, transparent);
+    opacity: 0;
+  }
+
+  /* ── the coins ── */
+  /* left/top are set per frame; the translate centres the disc on that
+     point and the scale is its distance from you */
+  .orbit__chip {
+    position: absolute;
+    inline-size: var(--chip);
+    block-size: var(--chip);
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    will-change: transform, opacity;
+    background:
+      radial-gradient(
+        circle at 34% 26%,
+        rgba(255, 255, 255, 0.36),
+        transparent 58%
+      ),
+      var(--tone);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.4),
+      0 0 0 1px color-mix(in srgb, var(--tone) 50%, transparent),
+      0 0 22px -4px color-mix(in srgb, var(--tone) 90%, transparent),
+      0 14px 26px -12px #000;
+  }
+  .orbit__chip svg {
+    inline-size: 46%;
+    block-size: 46%;
+  }
+
+  /* small lights filling the gaps between the coins */
+  .orbit__pip {
+    position: absolute;
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+    background: var(--mint);
+    will-change: transform, opacity;
+    box-shadow: 0 0 10px 0 color-mix(in srgb, var(--mint) 80%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .orbit__pulse {
+      animation: orbit-pulse 4.4s ease-out infinite;
+    }
+    .orbit__pulse--b {
+      animation-delay: 2.2s;
+    }
+    @keyframes orbit-pulse {
+      0% {
+        opacity: 0.55;
+        scale: 1;
+      }
+      70% {
+        opacity: 0;
+        scale: 2.3;
+      }
+      100% {
+        opacity: 0;
+        scale: 2.3;
+      }
+    }
+  }
+
+  @media (max-width: 1150px) {
+    .orbit {
+      --size: min(450px, 42vw);
+    }
+  }
+
+  /* Under 900 the hero becomes a single column, so the copy and the
+     orbit have to share an axis — left-aligned text above a centred
+     ring reads as two half-finished layouts. */
+  @media (max-width: 900px) {
+    .hero__in {
+      gap: clamp(16px, 2.6vw, 30px);
+      padding-block: clamp(30px, 5vw, 56px);
+    }
+    .hero__copy {
+      justify-items: center;
+      text-align: center;
+      max-inline-size: 56ch;
+      margin-inline: auto;
+      gap: 20px;
+    }
+    .hero__h1 {
+      max-inline-size: none;
+    }
+    .hero__act {
+      justify-content: center;
+    }
+    .proof {
+      justify-content: center;
+    }
+    .note {
+      margin-inline: auto;
+      max-inline-size: 52ch;
+    }
+    .note p {
+      text-align: start;
+    } /* a centred paragraph is harder to read */
+    .stage {
+      place-items: center;
+      margin-block-start: 4px;
+    }
+    .orbit {
+      --size: min(78vw, 390px);
+    }
+  }
+  @media (max-width: 560px) {
+    .orbit {
+      --size: min(86vw, 310px);
+    }
+    .orbit__pip {
+      inline-size: 5px;
+      block-size: 5px;
+    }
+  }
+  @media (max-width: 380px) {
+    .orbit {
+      --size: min(88vw, 262px);
+    }
+  }
+  /* on a short landscape screen the ring would push the copy off the
+     fold, so it steps aside there */
+  @media (max-height: 460px) and (max-width: 900px) {
+    .stage {
+      display: none;
+    }
+  }
+
+  /* ── trust row ── */
+  .band {
+    padding-block: clamp(30px, 4vw, 52px);
+    border-block: 1px solid var(--line);
+  }
+  .logos {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: clamp(22px, 4.5vw, 64px);
+    margin-block-start: 22px;
+  }
+  .logos li {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--ink-faint);
+    font-weight: 600;
+    font-size: 15.5px;
+    letter-spacing: -0.02em;
+  }
+  .logos svg {
+    inline-size: 19px;
+    block-size: 19px;
+    color: var(--ink-faint);
+  }
+
+  .section {
+    padding-block: clamp(54px, 7.5vw, 104px);
+    scroll-margin-top: 80px;
+  }
+  .section--tight {
+    padding-block: clamp(10px, 1.6vw, 22px);
+  }
+
+  /* ── coin cards: label, disc, name, price. nothing else. ── */
+  .coins {
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  }
+  .card {
+    padding: 20px;
+    display: grid;
+    gap: 12px;
+    align-content: start;
+    border-radius: var(--r-lg);
+    transition:
+      translate 0.28s var(--ease),
+      box-shadow 0.28s var(--ease),
+      border-color 0.28s var(--ease);
+  }
+  .card:hover {
+    translate: 0 -4px;
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 32px 56px -30px rgba(0, 0, 0, 0.9);
+  }
+  .card__tag {
+    font-size: 12.5px;
+    color: var(--ink-faint);
+  }
+  .card__nm {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .card__nm b {
+    font-size: 15px;
+    font-weight: 500;
+  }
+  .card__px {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card__px .amt {
+    font-size: 1.12rem;
+  }
+
+  /* ── why ── */
+  .feat {
+    display: grid;
+    gap: clamp(28px, 4vw, 60px);
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    align-items: center;
+  }
+  @media (max-width: 920px) {
+    .feat {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  /* ── avatar stack + headline proof ── */
+  .proof {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .faces {
+    display: flex;
+  }
+  .faces li {
+    inline-size: 34px;
+    block-size: 34px;
+    border-radius: 50%;
+    flex: none;
+    display: grid;
+    place-items: center;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #fff;
+    border: 2px solid var(--bg);
+    margin-inline-start: -10px;
+  }
+  .faces li:first-child {
+    margin-inline-start: 0;
+  }
+  .proof__t strong {
+    display: block;
+    font-size: 1.12rem;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+  }
+  .proof__t span {
+    font-size: 12.5px;
+    color: var(--ink-faint);
+  }
+
+  /* ── the circled arrow note ── */
+  .note {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 16px;
+    align-items: center;
+    padding-block-start: 22px;
+    border-block-start: 1px solid var(--line);
+    inline-size: 100%;
+    max-inline-size: 54ch;
+  }
+  .note__b {
+    inline-size: 46px;
+    block-size: 46px;
+    border-radius: 50%;
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--mint-txt);
+    border: 1px solid color-mix(in srgb, var(--mint) 45%, transparent);
+  }
+  .note__b svg {
+    inline-size: 19px;
+    block-size: 19px;
+  }
+  .note p {
+    font-size: 14px;
+    color: var(--ink-dim);
+  }
+
+  .sw {
+    inline-size: 16px;
+    block-size: 16px;
+    transition: translate 0.2s var(--ease);
+  }
+  .btn:hover .sw,
+  .num__a:hover .sw {
+    translate: 3px 0;
+  }
+  .btn--link {
+    border-color: transparent;
+    padding-inline: 8px;
+    color: var(--ink-dim);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    text-decoration-color: var(--line-2);
+  }
+  .btn--link:hover {
+    background: transparent;
+    color: var(--ink);
+  }
+
+  /* ── heading left, paragraph right ── */
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    gap: clamp(24px, 4vw, 64px);
+    align-items: end;
+    margin-block-end: clamp(28px, 3.4vw, 46px);
+  }
+  @media (max-width: 880px) {
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+    }
+  }
+  .split__p {
+    color: var(--ink-dim);
+    font-size: 14.5px;
+    max-inline-size: 44ch;
+  }
+
+  /* ── 01 / 02 / 03, the middle one lifted out as the section's one fill ── */
+  .three {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--gap);
+    align-items: center;
+  }
+  @media (max-width: 880px) {
+    .three {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .num {
+    padding: clamp(22px, 2.4vw, 32px);
+    border-radius: var(--r-lg);
+    display: grid;
+    gap: 13px;
+    align-content: start;
+  }
+  .num__n {
+    font-size: 1.3rem;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    color: var(--ink-faint);
+  }
+  .num h3 {
+    font-size: 1.16rem;
+    font-weight: 600;
+  }
+  .num p {
+    font-size: 14px;
+    color: var(--ink-dim);
+  }
+  .num--on {
+    background: var(--mint);
+    border-color: transparent;
+    color: var(--mint-ink);
+    padding-block: clamp(30px, 3.4vw, 46px);
+  }
+  .num--on .num__n {
+    color: color-mix(in srgb, var(--mint-ink) 80%, transparent);
+  }
+  .num--on p {
+    color: color-mix(in srgb, var(--mint-ink) 80%, transparent);
+  }
+  .num__a {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 14px;
+    padding-block: 7px;
+    font-weight: 600;
+    color: var(--mint-ink);
+    margin-block-start: 2px;
+    justify-self: start;
+  }
+  .num__a svg {
+    inline-size: 15px;
+    block-size: 15px;
+  }
+
+  /* ── chart with floating data chips ── */
+  .chartrow {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: clamp(28px, 4vw, 64px);
+    align-items: center;
+  }
+  @media (max-width: 920px) {
+    .chartrow {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .chartbox {
+    position: relative;
+    min-block-size: 390px;
+  }
+  @media (max-width: 560px) {
+    .chartbox {
+      min-block-size: 340px;
+    }
+  }
+  .chartbox__svg {
+    position: absolute;
+    inset: 8% 2% 15% 2%;
+  }
+  .chartbox__svg svg {
+    inline-size: 100%;
+    block-size: 100%;
+    overflow: visible;
+  }
+  .chip {
+    position: absolute;
+    padding: 11px 14px;
+    border-radius: var(--r);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-inline-start: 3px solid var(--mint);
+    max-inline-size: 186px;
+  }
+  .chip__v {
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .chip__t {
+    font-size: 11.5px;
+    color: var(--ink-faint);
+    line-height: 1.4;
+  }
+  .chip__d {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--mint-txt);
+    margin-block-start: 4px;
+  }
+  .chip--a {
+    inset: 0 auto auto 3%;
+  }
+  .chip--b {
+    inset: auto 0 18% auto;
+  }
+  .chip--c {
+    inset: auto auto 0 0;
+  }
+  @media (max-width: 560px) {
+    .chip {
+      max-inline-size: 148px;
+      padding: 9px 11px;
+    }
+    .chip--a {
+      inset-inline-start: 0;
+    }
+  }
+
+  .stars {
+    display: flex;
+    gap: 5px;
+    font-size: 15px;
+    color: var(--mint-txt);
+  }
+  .stars .off {
+    color: var(--line-2);
+  }
+  .chartrow__copy {
+    display: grid;
+    justify-items: start;
+    gap: 16px;
+  }
+
+  /* ── stats ── */
+  .stats {
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  }
+  .stats li {
+    padding: 30px 20px;
+    text-align: center;
+    border-radius: var(--r-lg);
+    display: grid;
+    gap: 4px;
+  }
+  .stats strong {
+    font-size: clamp(1.8rem, 3vw, 2.4rem);
+    font-weight: 500;
+    letter-spacing: -0.04em;
+    color: var(--mint-txt);
+    text-shadow: 0 0 26px color-mix(in srgb, var(--mint) 45%, transparent);
+  }
+  :root[data-theme="light"] .stats strong {
+    text-shadow: none;
+  }
+  .stats strong.is-warm {
+    color: var(--amber-txt);
+    text-shadow: 0 0 26px color-mix(in srgb, var(--amber) 45%, transparent);
+  }
+  :root[data-theme="light"] .stats strong.is-warm {
+    text-shadow: none;
+  }
+  .stats span {
+    font-size: 13px;
+    color: var(--ink-faint);
+  }
+
+  /* ── fees ── */
+  .cta {
+    display: grid;
+    gap: clamp(28px, 4vw, 60px);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
+    align-items: center;
+  }
+  @media (max-width: 860px) {
+    .cta {
+      grid-template-columns: 1fr;
+    }
+  }
+  .cta__copy {
+    display: grid;
+    gap: 16px;
+    justify-items: start;
+  }
+  .rate {
+    padding: clamp(28px, 3.4vw, 44px);
+    border-radius: var(--r-xl);
+    display: grid;
+    justify-items: center;
+    gap: 2px;
+  }
+  .rate__n {
+    font-size: clamp(2.8rem, 6vw, 4.2rem);
+    font-weight: 500;
+    letter-spacing: -0.05em;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .rate__n span {
+    font-size: 0.38em;
+    color: var(--mint-txt);
+  }
+  .rate__l {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  .rate__list {
+    display: grid;
+    gap: 9px;
+    margin-block-start: 22px;
+    padding-block-start: 20px;
+    border-block-start: 1px solid var(--line);
+    inline-size: 100%;
+  }
+  .rate__list li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 10px;
+    font-size: 14px;
+    color: var(--ink-dim);
+  }
+  .rate__list li::before {
+    content: "✓";
+    color: var(--mint-txt);
+    font-size: 12px;
+  }
+
+  /* ── the picture section ──────────────────────────────────────
+     No photographs: a photo of a person would be someone's actual
+     face, and stock would date the page. These are drawn instead —
+     a dot globe and three gradient tiles with the cut corner. Each
+     tile is also a drop-in slot: put a background-image on .tile__art
+     and the gradient becomes the fallback behind it.             */
+  .cover {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    gap: clamp(28px, 4vw, 64px);
+    align-items: center;
+    padding: clamp(26px, 3.4vw, 46px);
+    border-radius: var(--r-xl);
+    overflow: hidden;
+    isolation: isolate;
+  }
+  .cover > :not(.cover__bg) {
+    position: relative;
+    z-index: 1;
+  }
+  .cover__bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background:
+      url("https://images.pexels.com/photos/9667550/pexels-photo-9667550.jpeg?auto=compress&cs=tinysrgb&w=1600")
+        center/cover,
+      #070b14;
+    filter: grayscale(0.4) brightness(0.55);
+  }
+  .cover__bg::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(100deg, #070b14 18%, rgba(7, 11, 20, 0.55) 70%),
+      radial-gradient(
+        70% 90% at 22% 50%,
+        color-mix(in srgb, var(--mint) 20%, transparent),
+        transparent 62%
+      );
+  }
+  :root[data-theme="light"] .cover__bg {
+    filter: grayscale(0.35) brightness(0.5);
+  }
+  /* the copy sits on dark artwork in both themes, so it is locked light */
+  .cover__copy .h2,
+  .cover__copy .lede {
+    color: #f2f5f8;
+  }
+  .cover__copy .lede {
+    color: #c6cedb;
+  }
+  .cover__copy .h2 .q {
+    color: #9aa4b6;
+  }
+  @media (max-width: 920px) {
+    .cover {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .globe {
+    position: relative;
+    aspect-ratio: 1;
+    inline-size: 100%;
+    max-inline-size: 440px;
+    justify-self: center;
+  }
+  .globe svg {
+    inline-size: 100%;
+    block-size: 100%;
+    overflow: visible;
+  }
+  .globe::after {
+    content: "";
+    position: absolute;
+    inset: 12%;
+    z-index: -1;
+    border-radius: 50%;
+    filter: blur(50px);
+    background: radial-gradient(
+      circle,
+      color-mix(in srgb, var(--mint) 26%, transparent),
+      transparent 65%
+    );
+  }
+  .cover__copy {
+    display: grid;
+    justify-items: start;
+    gap: 16px;
+  }
+
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--gap);
+    margin-block-start: clamp(28px, 3.6vw, 48px);
+  }
+  @media (max-width: 760px) {
+    .tiles {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  /* isolation + positive z-index, never z-index:-1. A negative layer in
+     an element that makes no stacking context can slide behind an
+     ancestor's background and vanish — which is exactly what happened. */
+  .tile {
+    position: relative;
+    isolation: isolate;
+    border-radius: var(--r-xl);
+    overflow: hidden;
+    min-block-size: 300px;
+    display: grid;
+    align-content: end;
+    gap: 6px;
+    padding: 22px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .tile > :not(.tile__art):not(.tile__k) {
+    position: relative;
+    z-index: 2;
+  }
+  /* Photographs from Pexels, served off their CDN. The Pexels licence
+     allows commercial use with no attribution; swap any URL for a local
+     file and nothing else has to change. Each one keeps a gradient
+     underneath as the fallback if the CDN is unreachable, and a mint
+     duotone wash on top so the photos belong to the palette rather than
+     dragging their own colour in. */
+  .tile__art {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background-size: cover;
+    background-position: center;
+    filter: grayscale(0.55) contrast(1.08) brightness(0.72);
+  }
+  .tile__art::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(
+        195deg,
+        color-mix(in srgb, var(--mint) 42%, transparent),
+        transparent 58%
+      ),
+      linear-gradient(to top, #050810 6%, transparent 62%);
+    mix-blend-mode: screen;
+  }
+  .tile:nth-child(1) .tile__art {
+    background-image:
+      url("https://images.pexels.com/photos/17489157/pexels-photo-17489157.jpeg?auto=compress&cs=tinysrgb&w=900"),
+      linear-gradient(150deg, #16302a, #0b1118);
+  }
+  .tile:nth-child(2) .tile__art {
+    background-image:
+      url("https://images.pexels.com/photos/12696432/pexels-photo-12696432.jpeg?auto=compress&cs=tinysrgb&w=900"),
+      linear-gradient(150deg, #151c33, #0b1118);
+  }
+  .tile:nth-child(3) .tile__art {
+    background-image:
+      url("https://images.pexels.com/photos/20208915/pexels-photo-20208915.jpeg?auto=compress&cs=tinysrgb&w=900"),
+      linear-gradient(150deg, #2b1a10, #0b1118);
+  }
+  /* the third tile takes the warm wash — three identical mint duotones
+     in a row is a swatch, not a composition. */
+  .tile:nth-child(3) .tile__art::after {
+    background:
+      linear-gradient(
+        195deg,
+        color-mix(in srgb, var(--amber) 34%, transparent),
+        transparent 58%
+      ),
+      linear-gradient(to top, #050810 6%, transparent 62%);
+  }
+
+  /* These tiles are dark artwork in BOTH themes, so their text is locked
+     light and never follows --ink. A scrim guarantees the base it sits on. */
+  .tile::after {
+    content: "";
+    position: absolute;
+    inset: 30% 0 0 0;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      rgba(4, 7, 14, 0.92) 70%
+    );
+  }
+  .tile b {
+    font-size: 1.15rem;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    color: #f5f7fa;
+  }
+  .tile span {
+    font-size: 13.5px;
+    color: #c3cad8;
+  }
+  .tile__k {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: 20px;
+    inset-inline-start: 22px;
+    font-family: var(--mono);
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: #eaf2ec;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75);
+  }
+
+  .foot {
+    border-block-start: 1px solid var(--line);
+  }
+  .foot__in {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 20px;
+    align-items: center;
+    justify-content: space-between;
+    padding-block: 26px;
+  }
+  .foot__sm {
+    font-size: 13px;
+    color: var(--ink-faint);
+  }
 }
 
-.facts { margin: 0 0 24px; display: grid; gap: 1px; background: var(--line);
-         border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.facts > div { display: flex; justify-content: space-between; gap: 16px;
-               background: var(--card); padding: 12px 16px; }
-.facts dt { margin: 0; color: var(--muted); font-size: 14px; }
-.facts dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 14px; text-align: right; word-break: break-all; }
+/* ---------- login ---------- */
+@layer login {
+  .view--login {
+    min-block-size: 100dvh;
+    place-items: center;
+    padding: var(--pad);
+  }
+  .login {
+    inline-size: min(410px, 100%);
+    display: grid;
+    gap: 16px;
+    justify-items: start;
+    padding: clamp(26px, 3.6vw, 36px);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+  }
+  .login__h1 {
+    font-size: 1.85rem;
+    margin-block-start: 4px;
+  }
+  .login__p {
+    color: var(--ink-dim);
+    font-size: 14.5px;
+    margin-block-start: -10px;
+  }
+  .creds {
+    inline-size: 100%;
+    padding: 12px 15px;
+    border-radius: var(--r-sm);
+    border: 1px dashed color-mix(in srgb, var(--mint) 40%, var(--line));
+    background: color-mix(in srgb, var(--mint) 6%, transparent);
+  }
+  .creds__t {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--mint-txt);
+  }
+  .creds__v {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-block-start: 6px;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--ink-dim);
+  }
+  .form {
+    inline-size: 100%;
+    display: grid;
+    gap: 14px;
+  }
+  .form__err {
+    font-size: 14px;
+    color: var(--down);
+    padding: 10px 14px;
+    border-radius: var(--r-sm);
+    border: 1px solid color-mix(in srgb, var(--down) 36%, transparent);
+  }
+  .form__err[hidden] {
+    display: none;
+  }
+  .login__back {
+    font-size: 14px;
+    color: var(--ink-faint);
+  }
+  .login__back a {
+    border-block-end: 1px solid var(--line-2);
+  }
+  .login__back a:hover {
+    color: var(--ink);
+  }
+}
 
-.foot { margin: 0; font-size: 14px; color: var(--muted); }
+/* ---------- dashboard ---------- */
+@layer app {
+  .view--app {
+    grid-template-columns: auto minmax(0, 1fr);
+    min-block-size: 100dvh;
+  }
 
-@media (max-width: 480px) {
-  .card { padding: 24px 20px; }
-  h1 { font-size: 24px; }
+  .rail {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    justify-items: center;
+    gap: 24px;
+    padding: 20px 10px;
+    border-inline-end: 1px solid var(--line);
+  }
+  .rail__brand {
+    inline-size: 42px;
+    block-size: 42px;
+    display: grid;
+    place-items: center;
+    color: var(--mint-txt);
+  }
+  .rail__brand svg {
+    inline-size: 26px;
+    block-size: 26px;
+  }
+  .rail__nav {
+    display: grid;
+    gap: 4px;
+    align-content: start;
+  }
+  .rail__b {
+    display: grid;
+    justify-items: center;
+    gap: 5px;
+    inline-size: 60px;
+    padding: 11px 4px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--ink-faint);
+    cursor: pointer;
+    transition:
+      background 0.2s var(--ease),
+      color 0.2s var(--ease);
+  }
+  .rail__b svg {
+    inline-size: 19px;
+    block-size: 19px;
+  }
+  .rail__b span {
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .rail__b:hover {
+    background: var(--surface);
+    color: var(--ink-dim);
+  }
+  .rail__b.is-on {
+    background: var(--raised);
+    color: var(--mint-txt);
+  }
+  .rail__b--foot {
+    align-self: end;
+  }
+  @media (max-width: 720px) {
+    .rail__b span {
+      display: none;
+    }
+    .rail__b {
+      inline-size: 44px;
+    }
+  }
+
+  .app {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    min-inline-size: 0;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 15px var(--pad);
+    border-block-end: 1px solid var(--line);
+  }
+  .search {
+    position: relative;
+    flex: 1 1 auto;
+    max-inline-size: 420px;
+    min-inline-size: 0;
+  }
+  .search__i {
+    position: absolute;
+    inset-inline-start: 15px;
+    inset-block-start: 50%;
+    translate: 0 -50%;
+    inline-size: 16px;
+    block-size: 16px;
+    color: var(--ink-faint);
+    pointer-events: none;
+  }
+  .search__in {
+    inline-size: 100%;
+    padding: 11px 16px 11px 42px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    font-size: 14px;
+  }
+  .search__in:focus {
+    outline: none;
+    border-color: var(--line-2);
+  }
+  .top .icon-btn {
+    margin-inline-start: auto;
+  }
+  .who {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+  }
+  .who__av {
+    inline-size: 34px;
+    block-size: 34px;
+    border-radius: 50%;
+    flex: none;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--mint);
+    color: var(--mint-ink);
+  }
+  .who__n {
+    font-size: 13.5px;
+    color: var(--ink-dim);
+  }
+  @media (max-width: 860px) {
+    .who__n {
+      display: none;
+    }
+  }
+  @media (max-width: 760px) {
+    .top .icon-btn + .icon-btn {
+      display: none;
+    }
+    .search__in {
+      padding-inline: 38px 12px;
+    }
+    .top {
+      gap: 8px;
+    }
+  }
+  @media (max-width: 580px) {
+    .search {
+      display: none;
+    }
+    .top {
+      justify-content: flex-end;
+    }
+    .top .icon-btn {
+      margin-inline-start: 0;
+    }
+  }
+
+  .grid {
+    display: grid;
+    gap: var(--gap);
+    padding: var(--pad);
+    grid-template-columns: minmax(0, 1.62fr) minmax(290px, 1fr);
+    align-items: start;
+  }
+  @media (max-width: 1100px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .col {
+    display: grid;
+    gap: var(--gap);
+    align-content: start;
+    min-inline-size: 0;
+  }
+  @media (min-width: 1101px) {
+    .col:last-child {
+      position: sticky;
+      top: var(--gap);
+    }
+  }
+
+  .panel {
+    padding: clamp(17px, 1.7vw, 24px);
+    border-radius: var(--r-lg);
+  }
+  .panel__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .panel__k {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .panel__tools {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .bal {
+    font-size: clamp(2.1rem, 4.2vw, 3.1rem);
+    line-height: 1.04;
+    margin-block: 10px 2px;
+  }
+  .bal__d {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--mint-txt);
+  }
+  .bal__d.down {
+    color: var(--down);
+  }
+  .spark svg {
+    inline-size: 100%;
+    block-size: 100%;
+    display: block;
+  }
+  .spark--big {
+    block-size: clamp(90px, 12vh, 140px);
+    margin-block-start: 14px;
+  }
+
+  .assets {
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  @media (max-width: 1340px) {
+    .assets {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 440px) {
+    .assets {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .asset {
+    padding: 16px;
+    display: grid;
+    gap: 10px;
+    border-radius: var(--r);
+    transition:
+      translate 0.25s var(--ease),
+      box-shadow 0.25s var(--ease);
+  }
+  .asset:hover {
+    translate: 0 -3px;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 24px 44px -28px rgba(0, 0, 0, 0.9);
+  }
+  .asset__h {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .asset__nm {
+    display: grid;
+    min-inline-size: 0;
+  }
+  .asset__nm b {
+    font-size: 13.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .asset__nm span {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--ink-faint);
+  }
+  .asset .spark {
+    block-size: 38px;
+  }
+  .asset__p {
+    font-size: 1.1rem;
+  }
+  .asset__r {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .rows {
+    display: grid;
+    margin-block-start: 8px;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: center;
+    padding-block: 13px;
+    border-block-start: 1px solid var(--line);
+  }
+  .row__nm {
+    display: grid;
+    min-inline-size: 0;
+  }
+  .row__nm b {
+    font-size: 14.5px;
+    font-weight: 500;
+  }
+  .row__nm span {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--ink-faint);
+  }
+  .row__r {
+    display: grid;
+    justify-items: end;
+  }
+  .row__r b {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+  .row__r span {
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .row__r span.up {
+    color: var(--mint-txt);
+  }
+  .row__r span.down {
+    color: var(--down);
+  }
+
+  .two {
+    display: grid;
+    gap: var(--gap);
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  }
+  @media (max-width: 820px) {
+    .two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .alloc {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    margin-block-start: 14px;
+  }
+  .donut {
+    inline-size: clamp(126px, 15vw, 162px);
+    aspect-ratio: 1;
+  }
+  .donut svg {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+  .alloc__t {
+    font-size: 1.38rem;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 14px;
+  }
+  .legend li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ink-dim);
+  }
+  .legend i {
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 2px;
+    flex: none;
+  }
+
+  .pills {
+    display: grid;
+    gap: 10px;
+  }
+  .pill-acc {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: center;
+    padding: 14px 16px;
+    border-radius: var(--r);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    cursor: pointer;
+    text-align: start;
+    transition: border-color 0.22s var(--ease);
+  }
+  .pill-acc:hover {
+    border-color: var(--line-2);
+  }
+  .pill-acc__n {
+    font-size: 15px;
+    font-weight: 500;
+  }
+  /* The selected account is the one solid fill on this screen, and it is
+     the crypto account — so it takes the colour its own coin already is
+     rather than a fourth hue. */
+  .pill-acc.is-on {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "ic nm" "am am";
+    padding: 18px;
+    background: var(--amber);
+    color: var(--amber-ink);
+    border-color: transparent;
+  }
+  .pill-acc.is-on .coin {
+    grid-area: ic;
+    background: var(--amber-ink);
+    color: var(--amber);
+  }
+  .pill-acc.is-on .pill-acc__n {
+    grid-area: nm;
+  }
+  .pill-acc.is-on .chg {
+    grid-area: nm;
+    justify-self: end;
+    color: var(--amber-ink);
+  }
+  .pill-acc.is-on .pill-acc__a {
+    grid-area: am;
+    font-size: 1.9rem;
+    margin-block-start: 6px;
+  }
+  .pill-acc.is-on .amt .c {
+    color: color-mix(in srgb, var(--amber-ink) 58%, transparent);
+  }
+
+  .seg {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    margin-block-start: 12px;
+  }
+  .seg button {
+    border: 0;
+    border-radius: 999px;
+    padding: 8px;
+    cursor: pointer;
+    background: transparent;
+    color: var(--ink-faint);
+    font-size: 13.5px;
+    transition:
+      background 0.2s var(--ease),
+      color 0.2s var(--ease);
+  }
+  .seg button.is-on {
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  .legs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-block-start: 12px;
+  }
+  @media (max-width: 400px) {
+    .legs {
+      grid-template-columns: 1fr;
+    }
+  }
+  .leg {
+    padding: 13px;
+    border-radius: var(--r);
+    border: 1px solid var(--line);
+    display: grid;
+    gap: 8px;
+  }
+  .leg__h {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .leg__t {
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+  .leg__s {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--ink-faint);
+  }
+  .leg__v {
+    font-family: var(--mono);
+    font-size: 1.02rem;
+  }
+  .leg__v em {
+    font-style: normal;
+    font-size: 10px;
+    color: var(--ink-faint);
+    margin-inline-start: 4px;
+  }
+  .leg input.field__i {
+    padding: 7px 9px;
+    font-family: var(--mono);
+    font-size: 1.02rem;
+    background: transparent;
+    border-color: transparent;
+  }
+  .leg input.field__i:focus {
+    border-color: var(--line);
+  }
+  .buy__est {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-faint);
+    margin-block-start: 12px;
+    text-align: center;
+  }
+  #buyBtn {
+    margin-block-start: 10px;
+  }
+
+  .tx {
+    display: grid;
+    margin-block-start: 8px;
+  }
+  .tx li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: center;
+    padding-block: 13px;
+    border-block-start: 1px solid var(--line);
+  }
+  .tx__d {
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+  }
+  .tx__d.buy {
+    background: var(--mint);
+  }
+  .tx__d.sell {
+    background: var(--down);
+  }
+  .tx__m {
+    display: grid;
+    min-inline-size: 0;
+  }
+  .tx__m b {
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tx__m span {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink-faint);
+  }
+  .tx__a {
+    display: grid;
+    justify-items: end;
+    text-align: end;
+  }
+  .tx__a b {
+    font-family: var(--mono);
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+  .tx__a span {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink-faint);
+  }
+  .tx__a.pos b {
+    color: var(--mint-txt);
+  }
+}
+
+/* ---------- which view is on screen (last, so nothing overrides it) ---------- */
+@layer views {
+  .view {
+    display: none;
+  }
+  :root[data-view="landing"] .view--landing {
+    display: block;
+  }
+  :root[data-view="login"] .view--login {
+    display: grid;
+  }
+  :root[data-view="app"] .view--app {
+    display: grid;
+  }
+}
+
+/* ---------- motion ----------
+   Deliberately almost nothing. The reference is completely still, and
+   that stillness is most of why it reads as expensive. What is left is
+   a quiet fade as sections arrive, and hover states.               */
+@layer motion {
+  html {
+    scroll-behavior: smooth;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  ::view-transition-old(root) {
+    z-index: 1;
+  }
+  ::view-transition-new(root) {
+    z-index: 2;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .reveal {
+      opacity: 0;
+      translate: 0 10px;
+      transition:
+        opacity 0.6s var(--ease),
+        translate 0.6s var(--ease);
+    }
+    .reveal.in {
+      opacity: 1;
+      translate: 0 0;
+    }
+    .reveal:nth-child(2) {
+      transition-delay: 0.05s;
+    }
+    .reveal:nth-child(3) {
+      transition-delay: 0.1s;
+    }
+    .reveal:nth-child(4) {
+      transition-delay: 0.15s;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+    .reveal {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
 }

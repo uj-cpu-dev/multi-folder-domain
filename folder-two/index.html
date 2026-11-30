@@ -1,28 +1,1004 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Folder Two</title>
-  <link rel="stylesheet" href="index.css">
-</head>
-<body>
-  <main class="card">
-    <p class="eyebrow">multi-folder-domain</p>
-    <h1>Folder Two</h1>
-    <p class="lede">
-      This page is served from <code>folder-two/</code> on a single EC2
-      instance. Caddy matched the hostname you typed and routed here.
+<html lang="en" data-view="landing">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Meridian — crypto trading</title>
+    <meta
+      name="description"
+      content="A demo trading interface. Balances, assets, allocation and transactions on one screen."
+    />
+    <meta name="theme-color" content="#0a0e18" id="themecolor" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="index.css" />
+
+    <script>
+      try {
+        var t = localStorage.getItem("mrd-theme");
+        if (t === "light" || t === "dark")
+          document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
+  </head>
+
+  <body>
+    <!-- the backdrop. glass needs something behind it to refract. -->
+    <div class="field-bg" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="field-grid" aria-hidden="true"></div>
+
+    <p class="demo">
+      Demo interface — no real accounts, no real money, nothing is traded.
     </p>
 
-    <dl class="facts">
-      <div><dt>Folder</dt><dd>folder-two</dd></div>
-      <div><dt>Host</dt><dd id="host">—</dd></div>
-      <div><dt>TLS</dt><dd id="tls">—</dd></div>
-    </dl>
+    <!-- ───────────────────────── icon sprite ───────────────────────── -->
+    <svg class="sprite" aria-hidden="true">
+      <symbol
+        id="i-grid"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linejoin="round"
+      >
+        <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+        <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
+        <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
+        <rect x="13.5" y="13.5" width="7" height="7" rx="2" />
+      </symbol>
+      <symbol
+        id="i-chart"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M4 19.5V9M10 19.5V4.5M16 19.5v-7M21 19.5H3" />
+      </symbol>
+      <symbol
+        id="i-wallet"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linejoin="round"
+      >
+        <rect x="3" y="6" width="18" height="13" rx="3" />
+        <path d="M3 10h18M16.5 14.5h.01" />
+      </symbol>
+      <symbol
+        id="i-swap"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5" />
+      </symbol>
+      <symbol
+        id="i-cog"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linejoin="round"
+      >
+        <circle cx="12" cy="12" r="3.2" />
+        <path
+          d="M19.4 14.5a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1v.3a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-2.8-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7H3.3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.1-2.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 2.7-1.1V3.3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0 1.1 2.7h.3a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z"
+        />
+      </symbol>
+      <symbol
+        id="i-search"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+      >
+        <circle cx="11" cy="11" r="6.4" />
+        <path d="m16 16 4 4" />
+      </symbol>
+      <symbol
+        id="i-sun"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+      >
+        <circle cx="12" cy="12" r="4.2" />
+        <path
+          d="M12 2.8v2M12 19.2v2M21.2 12h-2M4.8 12h-2M18.4 5.6 17 7M7 17l-1.4 1.4M18.4 18.4 17 17M7 7 5.6 5.6"
+        />
+      </symbol>
+      <symbol
+        id="i-moon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linejoin="round"
+      >
+        <path d="M20 14.2A8.4 8.4 0 1 1 9.8 4a6.8 6.8 0 0 0 10.2 10.2z" />
+      </symbol>
+      <symbol
+        id="i-bell"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path
+          d="M18 8.6a6 6 0 1 0-12 0c0 6-2.4 7.4-2.4 7.4h16.8S18 14.6 18 8.6M13.7 19.6a2 2 0 0 1-3.4 0"
+        />
+      </symbol>
+      <symbol
+        id="i-arrow"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M4 10h11M11 5.5 15.5 10 11 14.5" />
+      </symbol>
+      <symbol
+        id="i-info"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v5.5M12 7.6h.01" />
+      </symbol>
+      <symbol
+        id="i-expand"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M9 4H4v5M15 20h5v-5M20 9V4h-5M4 15v5h5" />
+      </symbol>
+      <symbol
+        id="i-down"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M12 4.5v14M6.5 13 12 18.5 17.5 13" />
+      </symbol>
+      <symbol
+        id="i-up"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M12 19.5v-14M6.5 11 12 5.5 17.5 11" />
+      </symbol>
+      <symbol
+        id="i-ne"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M6.5 13.5 13.5 6.5M7.4 6.5h6.1v6.1" />
+      </symbol>
+      <symbol
+        id="i-shield"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linejoin="round"
+      >
+        <path d="M12 3 5 6v6c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z" />
+        <path d="m9.2 12 2 2 3.6-3.8" />
+      </symbol>
+      <symbol
+        id="i-bolt"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linejoin="round"
+      >
+        <path d="M13.2 3 5.5 13.4h5.1L10.2 21l7.7-10.4h-5.1z" />
+      </symbol>
+      <symbol
+        id="i-globe"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linejoin="round"
+      >
+        <circle cx="12" cy="12" r="8.6" />
+        <path
+          d="M3.4 12h17.2M12 3.4c2.4 2.5 3.6 5.4 3.6 8.6s-1.2 6.1-3.6 8.6c-2.4-2.5-3.6-5.4-3.6-8.6S9.6 5.9 12 3.4"
+        />
+      </symbol>
+      <symbol
+        id="i-layers"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linejoin="round"
+      >
+        <path d="m12 3 8.4 4.3L12 11.6 3.6 7.3z" />
+        <path d="m3.6 12 8.4 4.3 8.4-4.3M3.6 16.4 12 20.7l8.4-4.3" />
+      </symbol>
 
-    <p class="foot">Add a sibling folder with its own <code>site.json</code> and it gets its own domain.</p>
-  </main>
-  <script src="script.js"></script>
-</body>
+      <!-- coin glyphs sit on a filled brand-coloured disc, so they are drawn in the disc's ink -->
+      <symbol
+        id="c-btc"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M9.4 5.6v12.8M12.8 4.2v2.2M12.8 17.6v2.2" />
+        <path d="M9.4 12h4.9a3 3 0 0 0 0-6H9.4M9.4 18h5.4a3 3 0 0 0 0-6" />
+      </symbol>
+      <symbol id="c-eth" viewBox="0 0 24 24" fill="currentColor">
+        <path
+          d="M12 2.5 5.8 12.3 12 16l6.2-3.7zM5.8 13.8 12 21.5l6.2-7.7L12 17.5z"
+        />
+      </symbol>
+      <symbol id="c-sol" viewBox="0 0 24 24" fill="currentColor">
+        <path
+          d="M6.4 7.2h11.4l-2.5 2.7H3.9zM6.4 16.8h11.4l-2.5-2.7H3.9zM17.8 12H6.4l2.5-2.7h11.3z"
+          opacity=".95"
+        />
+      </symbol>
+      <symbol id="c-ada" viewBox="0 0 24 24" fill="currentColor">
+        <circle cx="12" cy="12" r="2.8" />
+        <circle cx="12" cy="4.4" r="1.5" />
+        <circle cx="12" cy="19.6" r="1.5" />
+        <circle cx="5.4" cy="8.2" r="1.5" />
+        <circle cx="18.6" cy="8.2" r="1.5" />
+        <circle cx="5.4" cy="15.8" r="1.5" />
+        <circle cx="18.6" cy="15.8" r="1.5" />
+      </symbol>
+      <symbol
+        id="c-cash"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linejoin="round"
+      >
+        <rect x="2.8" y="6.2" width="18.4" height="11.6" rx="2.6" />
+        <circle cx="12" cy="12" r="2.5" />
+      </symbol>
+      <symbol
+        id="c-fund"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.9"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M4 18.4 9 12l3.6 3.3L20 6" />
+        <path d="M15.4 6H20v4.6" />
+      </symbol>
+      <symbol
+        id="c-crypto"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linejoin="round"
+      >
+        <ellipse cx="12" cy="6.6" rx="7.2" ry="3" />
+        <path d="M4.8 6.6v10.8c0 1.7 3.2 3 7.2 3s7.2-1.3 7.2-3V6.6" />
+        <path d="M4.8 12c0 1.7 3.2 3 7.2 3s7.2-1.3 7.2-3" />
+      </symbol>
+    </svg>
+
+    <!-- ════════════════════════ LANDING ════════════════════════ -->
+    <div class="view view--landing" id="view-landing">
+      <header class="nav">
+        <div class="shell nav__in">
+          <a class="brand" href="#/">
+            <span class="brand__mark" aria-hidden="true">
+              <svg
+                viewBox="0 0 28 28"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+              >
+                <circle cx="14" cy="14" r="10.5" stroke-width="2" />
+                <ellipse
+                  cx="14"
+                  cy="14"
+                  rx="4.6"
+                  ry="10.5"
+                  stroke-width="1.6"
+                  opacity=".75"
+                />
+                <path d="M3.5 14h21" stroke-width="1.6" opacity=".45" />
+              </svg>
+            </span>
+            Meridian
+          </a>
+          <nav class="nav__links" aria-label="Primary">
+            <a href="#markets" class="is-on">Markets</a>
+            <a href="#why">Why Meridian</a>
+            <a href="#fees">Fees</a>
+            <a href="#/login">Sign in</a>
+          </nav>
+          <div class="nav__act">
+            <button
+              class="icon-btn"
+              id="theme"
+              type="button"
+              aria-label="Switch theme"
+            >
+              <span class="icons" aria-hidden="true">
+                <svg class="ic-sun"><use href="#i-sun" /></svg>
+                <svg class="ic-moon"><use href="#i-moon" /></svg>
+              </span>
+            </button>
+            <a class="btn btn--mint btn--sm" href="#/login">Open account</a>
+          </div>
+        </div>
+      </header>
+
+      <!-- ── hero ── -->
+      <section class="hero">
+        <div class="shell hero__in">
+          <div class="hero__copy">
+            <p class="pill">
+              <span class="pill__dot" aria-hidden="true"></span>Keep your money
+              safe
+            </p>
+
+            <h1 class="h1">
+              Best <span class="q">crypto</span><br />
+              <span class="hl">investing platform</span><br />
+              <span class="q">for</span> your future.
+            </h1>
+
+            <div class="proof">
+              <ul class="faces" id="faces" aria-hidden="true"></ul>
+              <p class="proof__t">
+                <strong>168K+</strong><span>Realtime users</span>
+              </p>
+            </div>
+
+            <div class="note">
+              <span class="note__b" aria-hidden="true"
+                ><svg><use href="#i-ne" /></svg
+              ></span>
+              <p>
+                Every balance, asset and transaction on one screen — reconciled,
+                timestamped and yours to audit, down to the movement.
+              </p>
+            </div>
+
+            <div class="hero__act">
+              <a class="btn btn--mint" href="#/login"
+                >Explore the demo <svg class="sw"><use href="#i-arrow" /></svg
+              ></a>
+              <a class="btn btn--quiet" href="#markets">See markets</a>
+            </div>
+          </div>
+
+          <!-- Decorative only: every coin shown here also appears as real
+           text further down the page, so nothing is said solely in here. -->
+          <div class="stage" aria-hidden="true">
+            <!-- No CSS 3D here. The orbit is drawn flat and given depth by
+             hand — scale, fade and paint order are computed per frame in
+             script.js. A preserve-3d version looked identical until the
+             coins crossed the ring, at which point the browser tore the
+             ring's layer into visible rectangles. -->
+            <div class="orbit" id="orbit">
+              <svg
+                class="orbit__wires"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <ellipse
+                  class="orbit__ring"
+                  cx="50"
+                  cy="50"
+                  rx="41"
+                  ry="17.5"
+                />
+                <ellipse
+                  class="orbit__comet"
+                  cx="50"
+                  cy="50"
+                  rx="41"
+                  ry="17.5"
+                />
+                <g id="orbitSpokes"></g>
+              </svg>
+
+              <div class="orbit__core">
+                <svg
+                  viewBox="0 0 64 64"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="32" cy="32" r="22" stroke-width="1.6" />
+                  <ellipse
+                    cx="32"
+                    cy="32"
+                    rx="9.6"
+                    ry="22"
+                    stroke-width="1.2"
+                    opacity=".7"
+                  />
+                  <path d="M10 32h44" stroke-width="1.2" opacity=".45" />
+                </svg>
+                <span class="orbit__pulse"></span>
+                <span class="orbit__pulse orbit__pulse--b"></span>
+              </div>
+
+              <div id="orbitNodes"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── trust row ── -->
+      <section class="band">
+        <div class="shell">
+          <p class="eyebrow eyebrow--mid reveal">
+            Trusted by <span class="hl">top platforms</span>
+          </p>
+          <ul class="logos" id="logos"></ul>
+        </div>
+      </section>
+
+      <!-- ── markets ── -->
+      <section class="section" id="markets">
+        <div class="shell">
+          <header class="head head--mid reveal" data-ghost="MARKETS">
+            <p class="eyebrow">Featured <span class="hl">crypto coins</span></p>
+            <h2 class="h2">Top crypto coin updates</h2>
+          </header>
+          <div class="coins" id="coinCards"></div>
+        </div>
+      </section>
+
+      <!-- ── why: heading left, paragraph right, then three numbered cards
+          with the middle one lifted out as a solid mint block ── -->
+      <section class="section" id="why">
+        <div class="shell">
+          <div class="split reveal head" data-ghost="WHY US">
+            <h2 class="h2">
+              Your <span class="hl">trusted</span> partner of<br /><span
+                class="q"
+                >cryptocurrency.</span
+              >
+            </h2>
+            <p class="split__p">
+              Every holding reconciled and timestamped. Transfers between your
+              own accounts settle the moment you confirm them, and the markets
+              never close — so neither does the interface.
+            </p>
+          </div>
+
+          <div class="three">
+            <article class="num glass reveal">
+              <p class="num__n">01.</p>
+              <h3>Service for any<br />level of expertise</h3>
+              <p>
+                Open an account with an email and a password. Nothing else to
+                fill in before you can look around.
+              </p>
+            </article>
+
+            <article class="num num--on reveal">
+              <p class="num__n">02.</p>
+              <h3>Industry<br />best practices</h3>
+              <p>
+                Custody you can audit, keys you control, and a full movement
+                history that reconciles to the penny.
+              </p>
+              <a class="num__a" href="#fees"
+                >Learn more <svg class="sw"><use href="#i-arrow" /></svg
+              ></a>
+            </article>
+
+            <article class="num glass reveal">
+              <p class="num__n">03.</p>
+              <h3>Protected<br />by insurance</h3>
+              <p>
+                Balances held with regulated custodians and covered against
+                loss, so a bad day stays a bad day.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── chart with floating data chips, copy to the right ── -->
+      <section class="section" id="proof">
+        <div class="shell chartrow">
+          <div class="chartbox reveal">
+            <div class="chartbox__svg" id="bigChart"></div>
+            <div class="chip chip--a">
+              <p class="chip__v">$4,528 USD</p>
+              <p class="chip__t">Realised this month across four assets</p>
+            </div>
+            <div class="chip chip--b">
+              <p class="chip__v">1.44528 BTC</p>
+              <p class="chip__t">Held in cold storage</p>
+            </div>
+            <div class="chip chip--c">
+              <p class="chip__t">Average rate</p>
+              <p class="chip__v">$4,528 USD</p>
+              <p class="chip__d">▲ +45.66%</p>
+            </div>
+          </div>
+
+          <div class="chartrow__copy reveal">
+            <h2 class="h2">
+              Trusted <span class="hl">platform</span><br />anytime
+              <span class="q">&amp;</span> anywhere.
+            </h2>
+            <p class="stars" aria-label="Rated 4 out of 5">
+              <span>★</span><span>★</span><span>★</span><span>★</span
+              ><span class="off">★</span>
+            </p>
+            <p class="lede">
+              The same view on the desk and in your pocket. Prices move, the
+              layout does not — so you always know where to look.
+            </p>
+            <div class="hero__act">
+              <a class="btn btn--mint" href="#/login"
+                >Learn more <svg class="sw"><use href="#i-arrow" /></svg
+              ></a>
+              <a class="btn btn--link" href="#fees">Ask a question?</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── coverage: the drawn pictures ── -->
+      <section class="section" id="coverage">
+        <div class="shell">
+          <div class="cover">
+            <div class="cover__bg" aria-hidden="true"></div>
+            <div class="globe reveal" id="globe" aria-hidden="true"></div>
+            <div class="cover__copy reveal head" data-ghost="GLOBAL">
+              <p class="eyebrow">Wherever <span class="hl">you are</span></p>
+              <h2 class="h2">
+                Open in 160 countries,<br /><span class="q">and never</span>
+                closed.
+              </h2>
+              <p class="lede">
+                Markets run through the night and the weekend. Your balance is
+                the same number on the desk, on the train and at four in the
+                morning.
+              </p>
+              <a class="btn btn--mint" href="#/login"
+                >Open the demo <svg class="sw"><use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </div>
+
+          <div class="tiles">
+            <article class="tile notch">
+              <div class="tile__art" aria-hidden="true"></div>
+              <p class="tile__k">01 — Custody</p>
+              <b>Held, not borrowed</b>
+              <span
+                >Balances reconciled daily and timestamped to the
+                movement.</span
+              >
+            </article>
+            <article class="tile notch">
+              <div class="tile__art" aria-hidden="true"></div>
+              <p class="tile__k">02 — Speed</p>
+              <b>Settles on confirm</b>
+              <span
+                >Transfers between your own accounts clear the moment you press
+                it.</span
+              >
+            </article>
+            <article class="tile notch">
+              <div class="tile__art" aria-hidden="true"></div>
+              <p class="tile__k">03 — Clarity</p>
+              <b>One screen, not nine</b>
+              <span>Every holding, movement and rate in a single view.</span>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── stats ── -->
+      <section class="section section--tight">
+        <ul class="shell stats reveal">
+          <li class="glass"><strong>6M+</strong><span>Active users</span></li>
+          <li class="glass"><strong>24/7</strong><span>Live support</span></li>
+          <li class="glass"><strong>160+</strong><span>Countries</span></li>
+          <li class="glass">
+            <strong class="is-warm">$22B+</strong><span>Traded volume</span>
+          </li>
+        </ul>
+      </section>
+
+      <!-- ── fees ── -->
+      <section class="section" id="fees">
+        <div class="shell cta">
+          <div class="cta__copy reveal head" data-ghost="PRICING">
+            <p class="eyebrow">Our <span class="hl">pricing</span></p>
+            <h2 class="h2">One rate.<br />No tiers to decode.</h2>
+            <p class="lede">
+              Flat on every trade, whatever the size. Deposits and withdrawals
+              in GBP are free.
+            </p>
+            <a class="btn btn--mint" href="#/login">Open the demo</a>
+          </div>
+          <div class="rate glass reveal">
+            <p class="rate__n">0.15<span>%</span></p>
+            <p class="rate__l">per trade</p>
+            <ul class="rate__list">
+              <li>No monthly fee</li>
+              <li>No deposit fee</li>
+              <li>No withdrawal fee in GBP</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <footer class="foot">
+        <div class="shell foot__in">
+          <a class="brand brand--sm" href="#/">
+            <span class="brand__mark" aria-hidden="true">
+              <svg
+                viewBox="0 0 28 28"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+              >
+                <circle cx="14" cy="14" r="10.5" stroke-width="2" />
+                <ellipse
+                  cx="14"
+                  cy="14"
+                  rx="4.6"
+                  ry="10.5"
+                  stroke-width="1.6"
+                  opacity=".75"
+                />
+                <path d="M3.5 14h21" stroke-width="1.6" opacity=".45" />
+              </svg>
+            </span>
+            Meridian
+          </a>
+          <p class="foot__sm">
+            A design demo. Not a real exchange, and not investment advice.
+          </p>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ════════════════════════ LOGIN ════════════════════════ -->
+    <div class="view view--login" id="view-login">
+      <div class="login glass">
+        <a class="brand" href="#/">
+          <span class="brand__mark" aria-hidden="true">
+            <svg
+              viewBox="0 0 28 28"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+            >
+              <circle cx="14" cy="14" r="10.5" stroke-width="2" />
+              <ellipse
+                cx="14"
+                cy="14"
+                rx="4.6"
+                ry="10.5"
+                stroke-width="1.6"
+                opacity=".75"
+              />
+              <path d="M3.5 14h21" stroke-width="1.6" opacity=".45" />
+            </svg>
+          </span>
+          Meridian
+        </a>
+
+        <h1 class="login__h1">Welcome back</h1>
+        <p class="login__p">Sign in to the demo dashboard.</p>
+
+        <div class="creds">
+          <p class="creds__t">Demo details — already filled in</p>
+          <p class="creds__v">
+            <span>demo@meridian.app</span><span>meridian2026</span>
+          </p>
+        </div>
+
+        <form class="form" id="loginForm" novalidate>
+          <label class="field">
+            <span class="field__l">Email</span>
+            <input
+              class="field__i"
+              id="email"
+              name="email"
+              type="email"
+              value="demo@meridian.app"
+              autocomplete="username"
+              spellcheck="false"
+            />
+          </label>
+          <label class="field">
+            <span class="field__l">Password</span>
+            <input
+              class="field__i"
+              id="password"
+              name="password"
+              type="password"
+              value="meridian2026"
+              autocomplete="current-password"
+            />
+          </label>
+          <p class="form__err" id="loginErr" role="alert" hidden></p>
+          <button class="btn btn--mint btn--full" type="submit">Sign in</button>
+        </form>
+
+        <p class="login__back"><a href="#/">Back to the site</a></p>
+      </div>
+    </div>
+
+    <!-- ════════════════════════ DASHBOARD ════════════════════════ -->
+    <div class="view view--app" id="view-app">
+      <aside class="rail">
+        <a class="rail__brand" href="#/" aria-label="Meridian home">
+          <svg
+            viewBox="0 0 28 28"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+          >
+            <circle cx="14" cy="14" r="10.5" stroke-width="2.2" />
+            <ellipse
+              cx="14"
+              cy="14"
+              rx="4.6"
+              ry="10.5"
+              stroke-width="1.8"
+              opacity=".75"
+            />
+            <path d="M3.5 14h21" stroke-width="1.8" opacity=".45" />
+          </svg>
+        </a>
+        <nav class="rail__nav" aria-label="Dashboard">
+          <button class="rail__b is-on" type="button">
+            <svg><use href="#i-grid" /></svg><span>Home</span>
+          </button>
+          <button class="rail__b" type="button">
+            <svg><use href="#i-chart" /></svg><span>Assets</span>
+          </button>
+          <button class="rail__b" type="button">
+            <svg><use href="#i-wallet" /></svg><span>Trade</span>
+          </button>
+          <button class="rail__b" type="button">
+            <svg><use href="#i-swap" /></svg><span>Send</span>
+          </button>
+        </nav>
+        <button class="rail__b rail__b--foot" type="button">
+          <svg><use href="#i-cog" /></svg><span>Settings</span>
+        </button>
+      </aside>
+
+      <div class="app">
+        <header class="top">
+          <label class="search">
+            <svg class="search__i" aria-hidden="true">
+              <use href="#i-search" />
+            </svg>
+            <input
+              class="search__in"
+              type="search"
+              placeholder="Search assets, transactions…"
+              aria-label="Search"
+            />
+          </label>
+          <button
+            class="icon-btn"
+            id="theme2"
+            type="button"
+            aria-label="Switch theme"
+          >
+            <span class="icons" aria-hidden="true">
+              <svg class="ic-sun"><use href="#i-sun" /></svg>
+              <svg class="ic-moon"><use href="#i-moon" /></svg>
+            </span>
+          </button>
+          <button class="icon-btn" type="button" aria-label="Notifications">
+            <svg><use href="#i-bell" /></svg>
+          </button>
+          <div class="who">
+            <span class="who__av" aria-hidden="true">UJ</span>
+            <span class="who__n" id="whoName">demo@meridian.app</span>
+          </div>
+          <a class="btn btn--quiet btn--sm" href="#/" id="signout">Sign out</a>
+        </header>
+
+        <main class="grid">
+          <div class="col">
+            <section class="panel glass">
+              <div class="panel__row">
+                <p class="card__k panel__k">
+                  Total balance
+                  <button
+                    class="mini"
+                    type="button"
+                    aria-label="About this figure"
+                  >
+                    <svg><use href="#i-info" /></svg>
+                  </button>
+                </p>
+                <div class="panel__tools">
+                  <button class="seeall" type="button">See all</button>
+                  <button class="mini" type="button" aria-label="Expand">
+                    <svg><use href="#i-expand" /></svg>
+                  </button>
+                </div>
+              </div>
+              <p class="bal amt" id="balance">$0<span class="c">.00</span></p>
+              <p class="bal__d" id="balanceDelta"></p>
+
+              <!-- the three things you'd actually do, one tap from the number -->
+              <div class="acts">
+                <button class="is-key" type="button" data-act="Receive">
+                  <svg><use href="#i-down" /></svg><span>Receive</span>
+                </button>
+                <button class="is-warm" type="button" data-act="Send">
+                  <svg><use href="#i-up" /></svg><span>Send</span>
+                </button>
+                <button type="button" data-act="Swap">
+                  <svg><use href="#i-swap" /></svg><span>Swap</span>
+                </button>
+              </div>
+
+              <div class="spark spark--big" id="balSpark"></div>
+            </section>
+
+            <section class="assets" id="assetCards"></section>
+
+            <div class="two">
+              <section class="panel glass">
+                <div class="panel__row">
+                  <p class="card__k">Top assets</p>
+                  <button class="seeall" type="button">See all</button>
+                </div>
+                <ul class="rows" id="topAssets"></ul>
+              </section>
+
+              <section class="panel glass">
+                <p class="card__k">Portfolio allocation</p>
+                <div class="alloc">
+                  <div class="donut" id="donut"></div>
+                  <p class="alloc__t amt" id="allocTotal"></p>
+                  <ul class="legend" id="legend"></ul>
+                </div>
+              </section>
+            </div>
+
+            <section class="panel glass">
+              <div class="panel__row">
+                <p class="card__k panel__k">
+                  Transactions
+                  <button
+                    class="mini"
+                    type="button"
+                    aria-label="About these entries"
+                  >
+                    <svg><use href="#i-info" /></svg>
+                  </button>
+                </p>
+                <button class="seeall" type="button">See all</button>
+              </div>
+              <ul class="tx" id="tx"></ul>
+            </section>
+          </div>
+
+          <div class="col">
+            <section class="pills" id="pills"></section>
+
+            <section class="panel glass">
+              <p class="card__k">Transfer</p>
+              <div class="seg" id="seg">
+                <button class="is-on" type="button" data-leg="from">
+                  From
+                </button>
+                <button type="button" data-leg="to">To</button>
+              </div>
+              <div class="legs">
+                <div class="leg">
+                  <div class="leg__h">
+                    <span class="coin coin--sm" style="--tone: #627eea"
+                      ><svg><use href="#c-eth" /></svg
+                    ></span>
+                    <span
+                      ><span class="leg__t">Ethereum</span><br /><span
+                        class="leg__s"
+                        id="legRate"
+                        >ETH</span
+                      ></span
+                    >
+                  </div>
+                  <input
+                    class="field__i"
+                    id="buyAmt"
+                    type="number"
+                    min="0"
+                    step="0.1"
+                    value="1.5"
+                    inputmode="decimal"
+                    aria-label="Amount to send"
+                  />
+                </div>
+                <div class="leg">
+                  <div class="leg__h">
+                    <span class="coin coin--sm" style="--tone: #7b8496"
+                      ><svg><use href="#c-cash" /></svg
+                    ></span>
+                    <span
+                      ><span class="leg__t">USD balance</span><br /><span
+                        class="leg__s"
+                        >Available</span
+                      ></span
+                    >
+                  </div>
+                  <p class="leg__v" id="legOut">0.00<em>USD</em></p>
+                </div>
+              </div>
+              <p class="buy__est" id="buyEst"></p>
+              <button class="btn btn--mint btn--full" id="buyBtn" type="button">
+                Buy
+              </button>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+    <script src="script.js"></script>
+  </body>
 </html>
