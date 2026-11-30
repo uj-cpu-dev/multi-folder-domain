@@ -1,6 +1,6 @@
 {
-  "_comment": "No Dockerfile in this folder yet, so it is served as static nginx. When the sender app is built, adding a Dockerfile here turns it into a container on the same domain.",
   "domain": "send.mail-activity.com",
   "aliases": [],
+  "port": 3000,
   "s3BucketName": "sender-optouts"
 }
