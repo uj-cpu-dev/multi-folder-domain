@@ -1,64 +1,52 @@
-"""Sender — stage 2a.
+"""Sender — stage 3.
 
-One job: prove this container can read its S3 bucket.
+Upload a list, find out which of it can actually receive mail. Nothing
+sends. Nothing is saved except the MX answers, which are kept so a domain
+is only ever looked up once.
 
-Nothing sends. There is no list, no form, no SMTP. The point of this
-version is that the plumbing works before any of that exists.
-
-HOW IT PROVES IT
-
-"/" asks S3 whether the bucket is readable and returns 503 if it is not.
-That is deliberate, because deploy.py already checks "/":
-
-    docker compose exec -T caddy wget ... http://sender:3000/
-    ... || echo 'sender FAILED'      ->  rollback
-
-So a bucket we cannot read becomes a failed deploy that puts the old
-release back, with no change to deploy.py at all.
-
-WHERE THE CREDENTIALS COME FROM
-
-Nowhere, as far as this code is concerned. boto3 reads them from the
-instance role through the metadata service. There is no key in the repo,
-no key in the environment, nothing to rotate.
-
-WHY PYTHON
-
-The standard library already has an HTTP server and, later, SMTP for the
-actual sending. So the whole service needs exactly one dependency, boto3,
-and that is only for S3.
+"/" still returns 503 when the bucket cannot be read, which is what turns
+a broken deploy into an automatic rollback.
 """
-
 import html
 import json
 import os
 import socket
+import time
+from email.parser import BytesParser
+from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
+import listcheck
+
 BUCKET = os.environ.get("S3_BUCKET", "").strip()
 PORT = int(os.environ.get("PORT", "3000"))
+MAX_UPLOAD = 10 * 1024 * 1024      # a 10MB CSV is about 200,000 rows
+SHOW_ROWS = 50
+
+_s3 = None
+
+
+def s3():
+    global _s3
+    if _s3 is None:
+        _s3 = boto3.client("s3")
+    return _s3
 
 
 def check_bucket():
-    """-> (ok, headline, detail)
-
-    Every failure says what to do about it, because the message is the
-    only thing visible when this goes wrong at 11pm.
-    """
+    """-> (ok, headline, detail). Every failure says what to do about it."""
     if not BUCKET:
         return (False, "No bucket configured",
                 'S3_BUCKET is empty. Add "s3BucketName" to sender/site.json '
                 "and push — deploy.py passes it in from there.")
     try:
-        s3 = boto3.client("s3")
-        s3.head_bucket(Bucket=BUCKET)
-        return (True, "Bucket readable", f"{BUCKET} answered.")
+        s3().head_bucket(Bucket=BUCKET)
+        return (True, "Ready", f"{BUCKET} answered.")
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", "?"))
-        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
         if code in ("404", "NoSuchBucket"):
             return (False, "No such bucket",
                     f"'{BUCKET}' does not exist. Check the name in "
@@ -66,63 +54,170 @@ def check_bucket():
         if code in ("403", "AccessDenied"):
             return (False, "Not allowed to read it",
                     f"The role can reach S3 but is refused on '{BUCKET}'. "
-                    "The bucket policy or the role's policy needs s3:ListBucket.")
+                    "The policy needs s3:ListBucket and s3:GetObject.")
         if code in ("301", "PermanentRedirect"):
-            return (False, "Wrong region",
-                    f"'{BUCKET}' lives in another region than this instance.")
-        return (False, f"S3 said {code}", f"HTTP {status}. {exc}")
+            return (False, "Wrong region", f"'{BUCKET}' is in another region.")
+        return (False, f"S3 said {code}", str(exc)[:200])
     except (BotoCoreError, OSError) as exc:
-        # No credentials at all is nearly always the metadata hop limit:
-        # a container is one hop further out than the host.
         return (False, "Could not reach S3",
-                f"{type(exc).__name__}: {exc}. If this says 'credentials', the "
+                f"{type(exc).__name__}. If this mentions credentials, the "
                 "instance metadata hop limit is probably still 1 — a container "
                 "cannot read the instance role at 1.")
 
 
-PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><title>Sender</title>
-<style>
-:root{{--bg:#fbfbfa;--card:#fff;--ink:#1a1a18;--soft:#6b6b66;--line:#e6e6e2;
---good:#1f6f5c;--bad:#a33a2a}}
-@media(prefers-color-scheme:dark){{:root{{--bg:#141413;--card:#1c1c1a;
---ink:#f0efea;--soft:#9a9a93;--line:#2e2e2a;--good:#4ba88c;--bad:#e08370}}}}
-*{{box-sizing:border-box}}
-body{{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);
+# ── the page ──────────────────────────────────────────────────────
+
+CSS = """
+:root{--bg:#fbfbfa;--card:#fff;--ink:#1a1a18;--soft:#6b6b66;--line:#e6e6e2;
+--good:#1f6f5c;--bad:#a33a2a;--warn:#8a6d1f;--tint:#f4f4f1}
+@media(prefers-color-scheme:dark){:root{--bg:#141413;--card:#1c1c1a;--ink:#f0efea;
+--soft:#9a9a93;--line:#2e2e2a;--good:#4ba88c;--bad:#e08370;--warn:#d6b65c;--tint:#232320}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);
 font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",system-ui,sans-serif;
-display:grid;place-items:center;padding:24px}}
-main{{width:100%;max-width:560px;background:var(--card);
-border:1px solid var(--line);border-radius:16px;padding:32px}}
-.dot{{display:inline-block;width:9px;height:9px;border-radius:50%;
-margin-right:9px;vertical-align:middle;background:var(--{tone})}}
-h1{{margin:0 0 4px;font-size:22px;letter-spacing:-.01em}}
-p{{margin:0 0 14px;color:var(--soft)}}
-p.lead{{color:var(--ink)}}
-code{{background:color-mix(in srgb,var(--ink) 8%,transparent);
-padding:1px 5px;border-radius:4px;font-size:.9em}}
-ol{{margin:0;padding-left:20px;color:var(--soft)}}
-ol li{{margin:6px 0}} ol li.done{{color:var(--good)}}
-.meta{{margin-top:28px;padding-top:16px;border-top:1px solid var(--line);
-font-size:13px;color:var(--soft);display:flex;justify-content:space-between;
-gap:12px;flex-wrap:wrap}}
-</style></head><body><main>
-<h1><span class="dot"></span>{headline}</h1>
-<p class="lead">{detail}</p>
-<p>Nothing sends from here. This version exists only to prove the container
-can read its bucket — and to fail the deploy if it cannot.</p>
-<ol>
-<li class="done">Domain serving a page</li>
-<li{step2}>Reads its bucket</li>
-<li>Upload a list, see it on screen</li>
-<li>Send ten, to myself only</li>
-<li>Fifty a day for a week</li>
-<li>Grow to a thousand</li>
-</ol>
-<div class="meta"><span>bucket: <code>{bucket}</code></span>
-<span>{hostname}</span></div>
-</main></body></html>"""
+display:flex;justify-content:center;padding:24px}
+main{width:100%;max-width:720px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;
+padding:28px;margin-bottom:20px}
+h1{margin:0 0 4px;font-size:22px;letter-spacing:-.01em}
+h2{margin:0 0 12px;font-size:15px;letter-spacing:.02em;text-transform:uppercase;
+color:var(--soft)}
+p{margin:0 0 14px;color:var(--soft)}
+p.lead{color:var(--ink)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:9px;
+vertical-align:middle}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;
+margin:0 0 20px}
+.tile{background:var(--tint);border-radius:12px;padding:14px 16px}
+.tile b{display:block;font-size:24px;line-height:1.2;letter-spacing:-.02em}
+.tile span{font-size:12px;color:var(--soft)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-weight:600;color:var(--soft);font-size:12px;
+text-transform:uppercase;letter-spacing:.03em;padding:6px 8px;
+border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+.tag{font-size:11px;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.t-keep{background:color-mix(in srgb,var(--good) 16%,transparent);color:var(--good)}
+.t-drop{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
+.t-unsure{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+code{background:color-mix(in srgb,var(--ink) 8%,transparent);padding:1px 5px;
+border-radius:4px;font-size:.9em}
+input[type=file]{display:block;margin:0 0 14px;font:inherit;color:var(--ink);
+max-width:100%}
+button{font:inherit;font-weight:600;padding:9px 18px;border-radius:9px;
+border:1px solid var(--line);background:var(--ink);color:var(--bg);cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+a{color:inherit}
+.muted{font-size:13px;color:var(--soft)}
+ol{margin:0;padding-left:20px;color:var(--soft)} ol li{margin:5px 0}
+ol li.done{color:var(--good)}
+"""
+
+STEPS = [
+    ("Domain serving a page", True),
+    ("Reads its bucket", True),
+    ("Upload a list, see what survives", True),
+    ("Send ten, to myself only", False),
+    ("Fifty a day for a week", False),
+    ("Grow to a thousand", False),
+]
+
+
+def shell(title, body):
+    return (f"<!doctype html><html lang=en><head><meta charset=utf-8>"
+            f"<meta name=viewport content='width=device-width, initial-scale=1'>"
+            f"<meta name=robots content='noindex, nofollow'>"
+            f"<title>{html.escape(title)}</title><style>{CSS}</style></head>"
+            f"<body><main>{body}</main></body></html>")
+
+
+def steps_html():
+    out = ["<ol>"]
+    for label, done in STEPS:
+        out.append(f"<li class='{'done' if done else ''}'>{html.escape(label)}</li>")
+    out.append("</ol>")
+    return "".join(out)
+
+
+def status_card(ok, headline, detail):
+    colour = "var(--good)" if ok else "var(--bad)"
+    return (f"<div class=card><h1><span class=dot style='background:{colour}'></span>"
+            f"{html.escape(headline)}</h1>"
+            f"<p class=lead>{html.escape(detail)}</p>"
+            f"<p class=muted>Nothing sends from here yet.</p>"
+            f"{steps_html()}</div>")
+
+
+def upload_card(message=""):
+    warn = f"<p class=lead style='color:var(--bad)'>{html.escape(message)}</p>" if message else ""
+    return ("<div class=card><h2>Check a list</h2>"
+            f"{warn}"
+            "<p>Upload a CSV. It finds the email column, tidies the addresses, "
+            "and asks DNS which domains can actually receive mail. "
+            "<b>Nothing is saved and nothing is sent.</b></p>"
+            "<form method=post action=/upload enctype='multipart/form-data'>"
+            "<input type=file name=file accept='.csv,text/csv,text/plain' required>"
+            "<button type=submit>Check it</button></form></div>")
+
+
+def tile(value, label):
+    return f"<div class=tile><b>{value:,}</b><span>{html.escape(label)}</span></div>"
+
+
+def results_card(stats, keep, drop, unsure, header, col_name, note, seconds):
+    # An "unsure" domain counts as worth sending to. A DNS timeout is a
+    # question about the lookup, not an answer about the domain, and
+    # dropping a contact over one would quietly lose real work.
+    usable = len(keep) + len(unsure)
+    tiles = "".join([
+        tile(stats["rows"], "rows read"),
+        tile(stats["addresses"], "addresses"),
+        tile(len(drop), "cannot receive"),
+        tile(usable, "worth sending to"),
+    ])
+    rows = []
+    shown = (keep + unsure + drop)[:SHOW_ROWS]
+    for email, verdict, detail in shown:
+        cls = {"mx": "t-keep", "a": "t-keep", "unknown": "t-unsure"}.get(verdict, "t-drop")
+        word = {"mx": "ok", "a": "ok, no MX", "unknown": "unsure"}.get(verdict, "dead")
+        rows.append(f"<tr><td>{html.escape(email)}</td>"
+                    f"<td><span class='tag {cls}'>{word}</span></td>"
+                    f"<td class=muted>{html.escape(detail)}</td></tr>")
+    more = (f"<p class=muted>Showing the first {SHOW_ROWS} of "
+            f"{len(keep) + len(drop) + len(unsure):,}.</p>"
+            if len(keep) + len(drop) + len(unsure) > SHOW_ROWS else "")
+    unsure_note = (f"<p class=muted>{len(unsure):,} gave no answer from DNS and are "
+                   "counted in above — a slow lookup is a question about the lookup, "
+                   "not an answer about the domain.</p>"
+                   if unsure else "")
+    col_note = (f"<p class=muted>Read the column <code>{html.escape(col_name)}</code>. "
+                f"{html.escape(note)}</p>" if col_name else "")
+    return ("<div class=card><h1>"
+            f"{usable:,} of {stats['addresses']:,} are worth sending to</h1>"
+            f"<p class=lead>Checked {stats['domains']:,} domains in {seconds:.1f}s. "
+            "Nothing was saved and nothing was sent.</p>"
+            f"<div class=tiles>{tiles}</div>"
+            f"{col_note}{unsure_note}"
+            "<table><thead><tr><th>Address</th><th></th><th>Why</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table>{more}"
+            "<p class=muted style='margin-top:18px'><a href='/'>Check another</a></p>"
+            "</div>")
+
+
+def first_file(content_type, body):
+    """The uploaded file, out of a multipart body. Standard library only —
+    `cgi` was removed in Python 3.13, so this does it with the email parser."""
+    raw = (b"Content-Type: " + content_type.encode() +
+           b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+    msg = BytesParser(policy=email_policy).parsebytes(raw)
+    if not msg.is_multipart():
+        return None, None
+    for part in msg.iter_parts():
+        name = part.get_filename()
+        if name:
+            return name, part.get_payload(decode=True)
+    return None, None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -130,9 +225,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "sender"
 
     def log_message(self, fmt, *args):
-        # One line per request, no client address, so the container log is
-        # readable with `docker compose logs sender`.
-        print(f"{fmt % args}", flush=True)
+        print(fmt % args, flush=True)
 
     def _send(self, status, body, ctype="text/html; charset=utf-8"):
         raw = body.encode()
@@ -140,33 +233,69 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(raw)
 
     def do_GET(self):
         path = self.path.split("?")[0].rstrip("/") or "/"
         ok, headline, detail = check_bucket()
-
         if path == "/health":
-            # For anything that wants a machine answer rather than a page.
             self._send(200 if ok else 503,
                        json.dumps({"ok": ok, "bucket": BUCKET,
                                    "headline": headline, "detail": detail}),
                        "application/json")
             return
-
         if path != "/":
-            self._send(404, "<p>not here</p>")
+            self._send(404, shell("Not found", "<div class=card><h1>Not here</h1></div>"))
+            return
+        body = status_card(ok, headline, detail) + (upload_card() if ok else "")
+        self._send(200 if ok else 503, shell("Sender", body))
+
+    def do_POST(self):
+        if self.path.split("?")[0].rstrip("/") != "/upload":
+            self._send(404, shell("Not found", "<div class=card><h1>Not here</h1></div>"))
+            return
+        ok, headline, detail = check_bucket()
+
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            self._page_with(ok, headline, detail, "No file came through.")
+            return
+        if length > MAX_UPLOAD:
+            self._page_with(ok, headline, detail,
+                            f"That file is {length / 1e6:.1f}MB. The limit here is "
+                            f"{MAX_UPLOAD // 1024 // 1024}MB — split it and try again.")
             return
 
-        self._send(200 if ok else 503, PAGE.format(
-            tone="good" if ok else "bad",
-            headline=html.escape(headline),
-            detail=html.escape(detail),
-            step2=' class="done"' if ok else "",
-            bucket=html.escape(BUCKET or "(not set)"),
-            hostname=html.escape(socket.gethostname()),
-        ))
+        body = self.rfile.read(length)
+        name, data = first_file(self.headers.get("Content-Type", ""), body)
+        if not data:
+            self._page_with(ok, headline, detail, "That did not arrive as a file.")
+            return
+
+        rows, header, col, note = listcheck.read_rows(data)
+        if col is None:
+            self._page_with(ok, headline, detail, note or "No email column in that file.")
+            return
+
+        started = time.time()
+        emails, unusable = listcheck.emails_from(rows, col)
+        domains = sorted({e.split("@", 1)[1] for e in emails})
+        verdicts = listcheck.check_domains(domains, s3() if ok else None, BUCKET)
+        keep, drop, unsure = listcheck.summarise(emails, verdicts)
+        stats = {"rows": len(rows), "addresses": len(emails),
+                 "domains": len(domains), "unusable": unusable}
+        col_name = header[col] if header and col < len(header) else f"column {col + 1}"
+
+        page = (status_card(ok, headline, detail)
+                + results_card(stats, keep, drop, unsure, header, col_name, note,
+                               time.time() - started))
+        self._send(200, shell("List checked", page))
+
+    def _page_with(self, ok, headline, detail, message):
+        self._send(400, shell("Sender", status_card(ok, headline, detail)
+                              + upload_card(message)))
 
 
 if __name__ == "__main__":

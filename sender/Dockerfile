@@ -1,8 +1,9 @@
-# Sender — stage 2a. Nothing sends yet.
+# Sender — stage 3. Still sends nothing.
 #
-# One dependency: boto3, and only for S3. The HTTP server is the standard
-# library, and when the real sending arrives smtplib is too — so this image
-# stays small and there is no lockfile to ship.
+# Two dependencies: boto3 for S3, dnspython for the MX lookups. The HTTP
+# server, the CSV reading and the multipart parsing are all standard
+# library, and so is smtplib when the sending arrives — so this image stays
+# small and there is no lockfile to ship.
 #
 # Alpine's busybox provides wget, which is what the compose healthcheck
 # uses to hit "/". That matters: "/" returns 503 when the bucket cannot be
@@ -12,15 +13,13 @@ FROM python:3.12-alpine
 
 WORKDIR /app
 
-# No cache dir keeps the layer small; boto3 is pure Python so there is
-# nothing to compile and no build dependencies to install.
-RUN pip install --no-cache-dir "boto3>=1.34,<2"
+# Both are pure Python, so nothing compiles and no build tools are needed.
+RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3"
 
-COPY app.py .
+COPY listcheck.py app.py ./
 
 # Must match "port" in site.json — deploy.py points Caddy at this.
 EXPOSE 3000
 
-# -u so logs appear in `docker compose logs sender` straight away rather
-# than sitting in a buffer.
+# -u so logs show up in `docker compose logs sender` straight away.
 CMD ["python", "-u", "app.py"]
