@@ -14,9 +14,12 @@ FROM python:3.12-alpine
 WORKDIR /app
 
 # Both are pure Python, so nothing compiles and no build tools are needed.
-RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3"
+# tzdata because alpine ships no /usr/share/zoneinfo, and without it
+# ZoneInfo("Europe/London") raises at startup. It is pure Python too,
+# so the no-build-tools promise above still holds.
+RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3" "tzdata"
 
-COPY listcheck.py app.py ./
+COPY listcheck.py app.py sendbudget.py ./
 
 # Must match "port" in site.json — deploy.py points Caddy at this.
 EXPOSE 3000
