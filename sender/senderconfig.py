@@ -140,38 +140,27 @@ def _bar(used: int, allowance: int) -> str:
     # An allowance of 0 is a legitimate way to stop all sending without
     # editing anything else, so it must not divide by zero.
     pct = 0 if allowance <= 0 else min(100, round(used * 100 / allowance))
-    tone = "bad" if allowance > 0 and used >= allowance else "good"
-    return (f'<div class="bar"><span class="{tone}" style="width:{pct}%">'
-            "</span></div>")
+    full = " class=full" if allowance > 0 and used >= allowance else ""
+    return f'<div class=bar><span{full} style="width:{pct}%"></span></div>'
 
 
+# The page already has a look — cards, tiles, tables. The panel borrows it
+# rather than bringing its own, so this is only what the page has no word
+# for: the progress bar, and right-aligned numbers in the table.
 BUDGET_CSS = """
-.budget{margin-top:24px;padding-top:20px;
-  border-top:1px solid var(--line,#e6e6e2)}
-.budget h2{margin:0 0 2px;font-size:13px;font-weight:600;
-  letter-spacing:.04em;text-transform:uppercase;color:var(--soft,#6b6b66)}
-.budget .gate{margin:10px 0 2px;font-size:17px}
-.budget .gate b{font-weight:600}
-.budget .gate.no b{color:var(--bad,#a33a2a)}
-.budget .gate.yes b{color:var(--good,#1f6f5c)}
-.budget .why{margin:0 0 16px;font-size:13px;color:var(--soft,#6b6b66)}
-.budget .count{font-size:15px;margin:0 0 6px}
-.budget .bar{height:6px;border-radius:3px;overflow:hidden;
-  background:color-mix(in srgb,var(--ink,#1a1a18) 10%,transparent)}
-.budget .bar span{display:block;height:100%}
-.budget .bar .good{background:var(--good,#1f6f5c)}
-.budget .bar .bad{background:var(--bad,#a33a2a)}
-.budget table{width:100%;border-collapse:collapse;margin:18px 0 0;
-  font-size:13px}
-.budget th{text-align:left;font-weight:500;color:var(--soft,#6b6b66);
-  padding:0 0 6px}
-.budget td{padding:6px 0;border-top:1px solid var(--line,#e6e6e2)}
 .budget td+td,.budget th+th{text-align:right}
-.budget dl{display:grid;grid-template-columns:auto auto;gap:4px 14px;
-  margin:18px 0 0;font-size:13px;color:var(--soft,#6b6b66)}
-.budget dd{margin:0;text-align:right;color:var(--ink,#1a1a18)}
-.budget .note{margin:14px 0 0;font-size:13px;color:var(--bad,#a33a2a)}
+.budget .bar{height:6px;border-radius:3px;overflow:hidden;
+  background:var(--tint);margin:0 0 20px}
+.budget .bar span{display:block;height:100%;background:var(--good)}
+.budget .bar span.full{background:var(--bad)}
+.budget .state{margin:0 0 16px}
+.budget .state b{font-weight:600;color:var(--ink)}
 """
+
+
+def _tile(value, label: str) -> str:
+    value = f"{value:,}" if isinstance(value, int) else html.escape(str(value))
+    return f"<div class=tile><b>{value}</b><span>{html.escape(label)}</span></div>"
 
 
 def budget_card(budget, now: datetime) -> str:
@@ -185,6 +174,10 @@ def budget_card(budget, now: datetime) -> str:
     allowed, _code, detail = budget.window_state(now)
     cfg = budget.cfg
 
+    # Amber, not red, when the window is shut. A Saturday is not a fault.
+    tag = "t-keep" if allowed else "t-unsure"
+    state = "Inside the sending window" if allowed else "Not sending"
+
     rows = []
     for name in sorted(cfg["_caps"]):
         counts = today["bySender"].get(name, {})
@@ -194,50 +187,41 @@ def budget_card(budget, now: datetime) -> str:
             "<tr><td>{name}{failed}</td><td>{used} / {cap}</td>"
             "<td>{hour} / {hourly}</td></tr>".format(
                 name=html.escape(name),
-                failed=(f' <span style="opacity:.6">({failed} failed)</span>'
-                        if failed else ""),
-                used=used,
-                cap=cfg["_caps"][name],
+                failed=('<span class="tag t-drop" style="margin-left:8px">'
+                        f"{failed} failed</span>" if failed else ""),
+                used=used, cap=cfg["_caps"][name],
                 hour=today["lastHour"].get(name, 0),
                 hourly=today["hourlyLimits"][name],
             )
         )
 
-    mode = cfg["mode"]
-    if mode == "test":
-        n = len(cfg["testRecipients"])
-        mode_text = f"test — {n} address{'es' if n != 1 else ''} only"
-    else:
-        mode_text = "live"
+    n = len(cfg["testRecipients"])
+    mode = (f"test mode, {n} address{'es' if n != 1 else ''} only"
+            if cfg["mode"] == "test" else "live")
 
     clamp = ""
     if budget.clamped_from is not None:
-        clamp = (
-            f'<p class="note">The daily cap in sender.json asks for '
-            f"{budget.clamped_from}, which is above the provider's "
-            f"{today['providerDailyLimit']}. Using "
-            f"{today['allowance']}.</p>"
-        )
+        clamp = (f'<p class=muted style="color:var(--bad)">sender.json asks for '
+                 f"{budget.clamped_from} a day, above the provider's "
+                 f"{today['providerDailyLimit']}. Using {today['allowance']}.</p>")
 
-    return f"""<section class="budget">
+    return f"""<div class="card budget">
 <h2>Today</h2>
-<p class="gate {'yes' if allowed else 'no'}">
-<b>{'Inside the sending window' if allowed else 'Not sending'}</b></p>
-<p class="why">{html.escape(detail)}</p>
-<p class="count">{today['used']} of {today['allowance']} sent
-<span style="color:var(--soft,#6b6b66)">
-&nbsp;·&nbsp;{today['remaining']} left today</span></p>
+<p class=state><span class="tag {tag}">{state}</span>
+&nbsp; <b>{html.escape(detail)}</b></p>
+<div class=tiles>
+{_tile(today['used'], 'sent today')}
+{_tile(today['remaining'], f"left of {today['allowance']}")}
+{_tile(today['providerDailyLimit'], 'provider ceiling')}
+{_tile(today['suppressed'], 'opted out')}
+</div>
 {_bar(today['used'], today['allowance'])}
 <table><tr><th>Sender</th><th>Today</th><th>Last hour</th></tr>
 {''.join(rows)}</table>
-<dl>
-<dt>Schedule</dt><dd>{html.escape(budget.window_text())}</dd>
-<dt>Timezone</dt><dd>{html.escape(cfg['timezone'])}</dd>
-<dt>Mode</dt><dd>{html.escape(mode_text)}</dd>
-<dt>Provider ceiling</dt><dd>{today['providerDailyLimit']} a day</dd>
-<dt>Repeat cooldown</dt><dd>{today['cooldownDays']} days</dd>
-<dt>Opted out</dt><dd>{today['suppressed']}</dd>
-<dt>Ledger day</dt><dd>{html.escape(today['day'])}</dd>
-</dl>
+<p class=muted style="margin:16px 0 0">
+{html.escape(budget.window_text())} {html.escape(cfg['timezone'])}
+&nbsp;·&nbsp; {html.escape(mode)}
+&nbsp;·&nbsp; {today['cooldownDays']}-day repeat cooldown
+&nbsp;·&nbsp; ledger day {html.escape(today['day'])}</p>
 {clamp}
-</section>"""
+</div>"""

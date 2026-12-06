@@ -118,7 +118,7 @@ ok("the provider ceiling is still Namecheap's 550",
 ok("every sender has both a daily and an hourly limit",
    all(n in live.cfg["_hourly"] for n in live.cfg["_caps"]))
 ok("the panel renders from it without raising",
-   "Today" in sc.budget_card(live, datetime.now(LDN)))
+   "<h2>Today</h2>" in sc.budget_card(live, datetime.now(LDN)))
 
 
 # ── a file that is wrong ─────────────────────────────────────────────
@@ -303,14 +303,14 @@ print("\n\033[1mTHE PANEL\033[0m")
 MON = datetime(2026, 12, 7, 10, 0, tzinfo=LDN)
 b = budget()
 card = sc.budget_card(b, MON)
-ok("it says nothing has gone yet", "0 of 10 sent" in card)
+ok("it says nothing has gone yet", "<b>0</b><span>sent today" in card)
 ok("it shows the sender", ">roofers<" in card)
 ok("it shows the schedule", "Mon-Thu 09:00-17:00" in card)
 ok("it shows the timezone", "Europe/London" in card)
-ok("it shows the provider ceiling", "550 a day" in card)
-ok("it shows the cooldown", "30 days" in card)
+ok("it shows the provider ceiling", "<b>550</b>" in card)
+ok("it shows the cooldown", "30-day repeat cooldown" in card)
 ok("it names the mode and how many addresses it can reach",
-   "test — 1 address only" in card)
+   "test mode, 1 address only" in card)
 ok("it says the window is open", "Inside the sending window" in card)
 ok("no clamp note when nothing is clamped", "above the provider" not in card)
 
@@ -318,8 +318,8 @@ claim = b.claim("roofers", ADDR, MON)
 ok("the claim was allowed", claim.allowed, claim.detail)
 b.mark_sent(claim.id, "<test@local>")
 card = sc.budget_card(b, MON)
-ok("the panel counts it", "1 of 10 sent" in card)
-ok("and the remaining figure drops", "9 left today" in card)
+ok("the panel counts it", "<b>1</b><span>sent today" in card)
+ok("and the remaining figure drops", "<b>9</b><span>left of 10" in card)
 ok("and the sender row moves", "1 / 10" in card)
 ok("and so does the last hour", "1 / 100" in card)
 
@@ -327,17 +327,19 @@ SAT = datetime(2026, 12, 12, 10, 0, tzinfo=LDN)
 card = sc.budget_card(b, SAT)
 ok("on Saturday it says it is not sending", "Not sending" in card)
 ok("and why", "Saturday is not a sending day" in card)
-ok("and Saturday's count is its own day", "0 of 10 sent" in card)
+ok("and Saturday's count is its own day", "<b>0</b><span>sent today" in card)
 
 
 print("\n\033[1mEDGES THAT WOULD CRASH THE PAGE\033[0m")
 b0 = budget(globalDailyCap=0)
-ok("a cap of 0 does not divide by zero", "0 of 0 sent" in sc.budget_card(b0, MON))
+ok("a cap of 0 does not divide by zero",
+   "<b>0</b><span>left of 0" in sc.budget_card(b0, MON))
 ok("and stops sending", not b0.claim("roofers", ADDR, MON).allowed)
 
 over = budget(globalDailyCap=5000)
 card = sc.budget_card(over, MON)
-ok("a cap above the ceiling is clamped on the page", "0 of 550 sent" in card)
+ok("a cap above the ceiling is clamped on the page",
+   "<b>550</b><span>left of 550" in card)
 ok("and the page says it was clamped", "above the provider" in card)
 ok("naming the figure asked for", "5000" in card)
 
@@ -353,14 +355,16 @@ ok("several senders each get a row", ">a<" in card and ">b<" in card)
 ok("and their own limits", "0 / 3" in card and "0 / 4" in card)
 
 live_mode = budget(mode="live")
-ok("live mode says so plainly", "<dd>live</dd>" in sc.budget_card(live_mode, MON))
+ok("live mode says so plainly, with no mention of a test list",
+   "&nbsp; live\n" in sc.budget_card(live_mode, MON)
+   and "test mode" not in sc.budget_card(live_mode, MON))
 
 failed = budget()
 c = failed.claim("roofers", ADDR, MON)
 failed.mark_failed(c.id, "smtp said no")
 card = sc.budget_card(failed, MON)
-ok("a failed attempt is shown as failed", "1 failed" in card)
-ok("and does not count against the day", "0 of 10 sent" in card)
+ok("a failed attempt is shown as failed", "1 failed</span>" in card)
+ok("and does not count against the day", "<b>0</b><span>sent today" in card)
 
 print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m\n")
 sys.exit(1 if FAIL else 0)
