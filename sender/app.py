@@ -11,7 +11,9 @@ import html
 import json
 import os
 import socket
+import threading
 import time
+from datetime import datetime, timezone
 from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +22,8 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 import listcheck
+import sendbudget
+import senderconfig
 
 BUCKET = os.environ.get("S3_BUCKET", "").strip()
 PORT = int(os.environ.get("PORT", "3000"))
@@ -27,6 +31,34 @@ MAX_UPLOAD = 10 * 1024 * 1024      # a 10MB CSV is about 200,000 rows
 SHOW_ROWS = 50
 
 _s3 = None
+_budget = None
+_budget_error = ""
+_budget_lock = threading.Lock()
+
+
+def budget():
+    """The send ledger, opened once. -> (Budget | None, error string).
+
+    Built on first use rather than at import so a bad sender.json becomes
+    a 503 on "/" — which fails the compose healthcheck and makes deploy.py
+    roll the release back — instead of a container that dies before it can
+    say why.
+    """
+    global _budget, _budget_error
+    with _budget_lock:
+        if _budget is None and not _budget_error:
+            try:
+                _budget = sendbudget.Budget(senderconfig.ledger_path(),
+                                            senderconfig.load())
+                if _budget.clamped_from is not None:
+                    print(f"globalDailyCap {_budget.clamped_from} is above the "
+                          f"provider ceiling; using "
+                          f"{_budget.cfg['globalDailyCap']}", flush=True)
+            except (senderconfig.ConfigFileError, sendbudget.ConfigError) as exc:
+                _budget_error = str(exc)
+            except Exception as exc:                      # noqa: BLE001
+                _budget_error = f"{type(exc).__name__}: {exc}"
+        return _budget, _budget_error
 
 
 def s3():
@@ -128,7 +160,7 @@ def shell(title, body):
     return (f"<!doctype html><html lang=en><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width, initial-scale=1'>"
             f"<meta name=robots content='noindex, nofollow'>"
-            f"<title>{html.escape(title)}</title><style>{CSS}</style></head>"
+            f"<title>{html.escape(title)}</title><style>{CSS}{senderconfig.BUDGET_CSS}</style></head>"
             f"<body><main>{body}</main></body></html>")
 
 
@@ -241,15 +273,34 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0].rstrip("/") or "/"
         ok, headline, detail = check_bucket()
         if path == "/health":
-            self._send(200 if ok else 503,
-                       json.dumps({"ok": ok, "bucket": BUCKET,
-                                   "headline": headline, "detail": detail}),
+            ledger, why = budget()
+            payload = {"ok": ok and not why, "bucket": BUCKET,
+                       "headline": headline, "detail": detail,
+                       "config": "ok" if ledger is not None else why}
+            if ledger is not None:
+                payload["today"] = ledger.today(datetime.now(timezone.utc))
+                allowed, code, text = ledger.window_state(
+                    datetime.now(timezone.utc))
+                payload["window"] = {"open": allowed, "why": code or "ok",
+                                     "detail": text}
+            self._send(200 if payload["ok"] else 503,
+                       json.dumps(payload, default=str),
                        "application/json")
             return
         if path != "/":
             self._send(404, shell("Not found", "<div class=card><h1>Not here</h1></div>"))
             return
-        body = status_card(ok, headline, detail) + (upload_card() if ok else "")
+        ledger, why = budget()
+        if ok and why:
+            # The bucket is fine but the sending rules are not. Same 503,
+            # same rollback — a container that cannot say how many messages
+            # a day it is allowed has no business being the live one.
+            ok, headline, detail = False, "Sending rules will not load", why
+        body = status_card(ok, headline, detail)
+        if ledger is not None:
+            body += senderconfig.budget_card(ledger,
+                                             datetime.now(timezone.utc))
+        body += upload_card() if ok else ""
         self._send(200 if ok else 503, shell("Sender", body))
 
     def do_POST(self):
