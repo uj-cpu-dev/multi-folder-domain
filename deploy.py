@@ -121,11 +121,18 @@ INSTANCE_TYPE = str(setting("instance_type", "t3.micro"))
 DISK_GB = number("disk_gb", 20)          # Docker images need the room.
 ADMIN_CIDR = str(setting("admin_cidr", "")).strip()
 ACME_EMAIL = str(setting("acme_email", "")).strip()
+# Only needed to override the name. Left empty, the bucket is named
+# after the project and this account, created when it is first needed,
+# and ignored entirely while the payload still fits inline.
+PAYLOAD_BUCKET = str(setting("payload_bucket", "")).strip()
 SSH_KEY_NAME = str(setting("ssh_key_name", "")).strip()
 
 # Let's Encrypt staging. Certificates are untrusted by browsers but the rate
 # limits are enormous. Leave this ON until the whole pipeline works, or one bad
 # afternoon of retries can lock the real certificates out for a week.
+if PAYLOAD_BUCKET and not BUCKET_RE.match(PAYLOAD_BUCKET):
+    fail(f"payload_bucket '{PAYLOAD_BUCKET}' is not a valid bucket name.")
+
 ACME_STAGING = flag("acme_staging", True)
 
 # Route 53. Off by default, because it writes to DNS.
@@ -162,12 +169,18 @@ FOLDER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,38}$")
 # S3 bucket names: 3-63 characters, lowercase, digits, dots and dashes.
 # Checked for shape only -- whether it exists is the app's business.
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+# An absolute container path for a folder that needs to keep a file across
+# deploys. Deliberately narrow: this string ends up in a compose file and
+# in a volume mount, so no spaces, no quotes, no shell metacharacters.
+VOLUME_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,100}$")
 SKIP_DIRS = {"scripts", "__pycache__", "node_modules", ".git", ".github"}
 
 ec2 = boto3.client("ec2", region_name=REGION)
 iam = boto3.client("iam", region_name=REGION)
 ssm = boto3.client("ssm", region_name=REGION)
 route53 = boto3.client("route53")
+s3 = boto3.client("s3", region_name=REGION)
+sts = boto3.client("sts", region_name=REGION)
 
 
 def log(msg: str) -> None:
@@ -278,6 +291,19 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
                                    "bucket name", "broken"))
             continue
 
+        # Optional. A folder that must keep something ACROSS DEPLOYS — a
+        # counter, a ledger, anything that would be wrong if it reset —
+        # names a path here and gets a named Docker volume mounted there.
+        # Without this a file written by the container lives in its
+        # writable layer, and `docker compose up --build` throws that away
+        # every single deploy.
+        data_dir = str(data.get("dataDir", "")).strip()
+        if data_dir:
+            if not VOLUME_RE.match(data_dir) or ".." in data_dir or data_dir == "/":
+                problems.append((name, f"dataDir '{data_dir}' must be an absolute "
+                                       "path like /data, with no '..' in it", "broken"))
+                continue
+
         has_dockerfile = (folder / "Dockerfile").exists()
         if not has_dockerfile and not (folder / "index.html").exists():
             problems.append((name, "no index.html and no Dockerfile — needs one or the other", "broken"))
@@ -291,6 +317,7 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
                 "aliases": aliases,
                 "port": port,
                 "s3_bucket": bucket,
+                "data_dir": data_dir,
                 "own_dockerfile": has_dockerfile,
             }
         )
@@ -390,6 +417,10 @@ def build_compose(sites: list[dict[str, Any]], caddyfile: str = "") -> str:
         "volumes:",
         "  caddy_data:",
         "  caddy_config:",
+        # A named volume per folder that asked for one. Named rather than a
+        # bind mount: `up --build` replaces the container, and only a named
+        # volume outlives that.
+        *[f"  mfd_{s['folder']}_data:" for s in sites if s.get("data_dir")],
         "",
         "services:",
         "  caddy:",
@@ -417,6 +448,13 @@ def build_compose(sites: list[dict[str, Any]], caddyfile: str = "") -> str:
     for site in sites:
         name = site["folder"]
         port = site["port"]
+        # Only the bucket name and the data path. Credentials come from the
+        # instance role, so there is no secret to pass or to leak.
+        env: list[str] = []
+        if site.get("s3_bucket"):
+            env.append(f'      S3_BUCKET: "{site["s3_bucket"]}"')
+        if site.get("data_dir"):
+            env.append(f'      DATA_DIR: "{site["data_dir"]}"')
         lines += [
             f"  {name}:",
             "    build:",
@@ -427,10 +465,10 @@ def build_compose(sites: list[dict[str, Any]], caddyfile: str = "") -> str:
             "    networks: [mfd-net]",
             "    expose:",
             f'      - "{port}"',
-            # Only the bucket name. Credentials come from the instance
-            # role, so there is no secret to pass or to leak.
-            *(["    environment:", f'      S3_BUCKET: "{site["s3_bucket"]}"']
-              if site.get("s3_bucket") else []),
+            *(["    environment:", *env] if env else []),
+            *(["    volumes:",
+               f'      - mfd_{name}_data:{site["data_dir"]}']
+              if site.get("data_dir") else []),
             "    healthcheck:",
             f'      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:{port}/ >/dev/null 2>&1 || exit 1"]',
             "      interval: 20s",
@@ -1021,17 +1059,138 @@ def run_remote(
     fail(msg)
 
 
+def account_id() -> str:
+    """This account, from the credentials already in use. Never hardcoded:
+    the two projects live in different accounts and a literal id in here
+    would be a loaded gun."""
+    return str(sts.get_caller_identity()["Account"])
+
+
+def payload_bucket_name() -> str:
+    """Bucket names are globally unique across all of AWS, so the account
+    id goes in the name. That also makes it obvious which account owns
+    it when you are looking at two."""
+    if PAYLOAD_BUCKET:
+        return PAYLOAD_BUCKET
+    return f"{PROJECT}-deploys-{account_id()}"[:63].rstrip("-")
+
+
+def ensure_payload_bucket(name: str) -> str:
+    """Create it if it is not there, the same as every other ensure_* here.
+
+    Private, and with a lifecycle rule that throws the tarballs away after
+    a week — they are build artefacts, not something to keep paying for.
+    """
+    step("Payload bucket")
+    try:
+        s3.head_bucket(Bucket=name)
+        log(f"reusing {name}")
+        return name
+    except ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", ""))
+        if code not in ("404", "NoSuchBucket", "NotFound"):
+            if code in ("403", "AccessDenied"):
+                fail(
+                    f"{name} exists but this account cannot read it. Bucket names "
+                    "are global, so somebody else may hold that name — set "
+                    '"payload_bucket" in config.json to something else.'
+                )
+            raise
+
+    try:
+        # us-east-1 is the one region that must NOT be given a
+        # LocationConstraint. Passing it there is an InvalidLocationConstraint.
+        if REGION == "us-east-1":
+            s3.create_bucket(Bucket=name)
+        else:
+            s3.create_bucket(
+                Bucket=name,
+                CreateBucketConfiguration={"LocationConstraint": REGION},
+            )
+        s3.put_public_access_block(
+            Bucket=name,
+            PublicAccessBlockConfiguration={
+                "BlockPublicAcls": True, "IgnorePublicAcls": True,
+                "BlockPublicPolicy": True, "RestrictPublicBuckets": True,
+            },
+        )
+        s3.put_bucket_lifecycle_configuration(
+            Bucket=name,
+            LifecycleConfiguration={"Rules": [{
+                "ID": "expire-deploy-tarballs",
+                "Status": "Enabled",
+                "Filter": {"Prefix": "deploys/"},
+                "Expiration": {"Days": 7},
+            }]},
+        )
+        log(f"created {name} — private, deploys/ expires after 7 days")
+    except ClientError as exc:
+        code = str(exc.response.get("Error", {}).get("Code", "?"))
+        if code in ("AccessDenied", "AccessDeniedException"):
+            fail(
+                f"Not allowed to create {name} ({code}).\n\n"
+                "The role this pipeline runs as needs these, on "
+                f"arn:aws:s3:::{PROJECT}-deploys-* :\n"
+                "    s3:CreateBucket, s3:PutBucketPublicAccessBlock,\n"
+                "    s3:PutLifecycleConfiguration, s3:PutObject, s3:GetObject\n\n"
+                "Add them to scripts/ci-iam-policy.json. The INSTANCE role\n"
+                "needs nothing — the signed link carries its own permission."
+            )
+        raise
+    return name
+
+
+def payload_key(payload: bytes) -> str:
+    """Hashed, so re-running the same code reuses one object instead of
+    littering the bucket, and a changed payload cannot be mistaken for an
+    old one."""
+    return f"deploys/{PROJECT}/{hashlib.sha256(payload).hexdigest()[:16]}.tgz"
+
+
+def inline_fetch(encoded: str) -> list[str]:
+    return [f"echo '{encoded}' | base64 -d > /tmp/mfd/payload.tgz"]
+
+
+def signed_fetch(payload: bytes) -> list[str]:
+    """Upload, then hand the instance a link that expires.
+
+    The link is in the SSM command history for fifteen minutes and reads
+    one deploy tarball. Nothing is granted to the instance role, and the
+    box needs no AWS CLI — only curl, which is already installed.
+    """
+    bucket = ensure_payload_bucket(payload_bucket_name())
+    key = payload_key(payload)
+    try:
+        s3.put_object(Bucket=bucket, Key=key, Body=payload,
+                      ContentType="application/gzip")
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "?")
+        fail(f"Could not write s3://{bucket}/{key} ({code}). The pipeline role "
+             "needs s3:PutObject there.")
+    url = s3.generate_presigned_url(
+        "get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=900)
+    log(f"uploaded to s3://{bucket}/{key}, link good for 15 minutes")
+    return [
+        # -f so an S3 error page is a failure here rather than a corrupt
+        # tarball that fails three steps later for no obvious reason.
+        'curl -fsS --retry 3 --retry-delay 2 --max-time 180 '
+        f'-o /tmp/mfd/payload.tgz "{url}"',
+    ]
+
+
 def deploy_payload(instance_id: str, payload: bytes) -> None:
     step("Shipping the folders and config")
     encoded = base64.b64encode(payload).decode()
     log(f"payload {len(payload):,} bytes raw, {len(encoded):,} encoded")
 
-    if len(encoded) > MAX_PAYLOAD_BYTES:
-        fail(
-            f"Payload is {len(encoded):,} bytes encoded, past the {MAX_PAYLOAD_BYTES:,} "
-            "limit for an inline SSM command. See the README section 'Growing past the "
-            "inline limit' — the fix is to push the tarball to S3 and pull it instead."
-        )
+    # Inline while it fits — it is one fewer moving part and costs nothing.
+    # Past the limit the pipeline provisions its own bucket rather than
+    # stopping to ask, which is how everything else here works too.
+    if len(encoded) <= MAX_PAYLOAD_BYTES and not PAYLOAD_BUCKET:
+        fetch = inline_fetch(encoded)
+    else:
+        log(f"past the {MAX_PAYLOAD_BYTES:,} inline limit — shipping it via S3")
+        fetch = signed_fetch(payload)
 
     run_remote(
         instance_id,
@@ -1041,7 +1200,10 @@ def deploy_payload(instance_id: str, payload: bytes) -> None:
             "set -eu",
             "umask 022",
             "rm -rf /tmp/mfd && mkdir -p /tmp/mfd",
-            f"echo '{encoded}' | base64 -d > /tmp/mfd/payload.tgz",
+            *fetch,
+            # A truncated download untars into something half-right, so
+            # check it really is a gzip file before trusting it.
+            "gzip -t /tmp/mfd/payload.tgz",
             "tar xzf /tmp/mfd/payload.tgz -C /tmp/mfd",
             "rm -f /tmp/mfd/payload.tgz",
             # Keep the release that is currently live, so a failure can go back.
