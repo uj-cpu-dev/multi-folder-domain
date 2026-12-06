@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+.venv.*
+deploy.py.before-s3.20261206-201509
 .DS_Store
 deploy.py.bak-bucket
