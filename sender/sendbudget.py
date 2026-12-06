@@ -311,6 +311,58 @@ class Budget:
                 """
             )
 
+    # ── the clock ────────────────────────────────────────────────────
+
+    def window_state(self, now: datetime) -> tuple[bool, str, str]:
+        """Does the clock allow a send right now, and if not, why not.
+
+        -> (allowed, code, detail)
+
+        claim() asks this, and so does the status page. One piece of code
+        answering both is the point: a page that says "ready" while claim()
+        refuses, or the reverse, is worse than no page at all, and two
+        copies of the same weekday arithmetic is exactly how that happens.
+
+        The clock only. Caps, opt-outs, the test list and the cooldown stay
+        inside claim(), which is still the only thing that authorises a
+        send. A True here means "it is a working hour", never "go".
+        """
+        # A naive datetime would be read as the machine's local time, which
+        # in a container is UTC — a silent guess at the one input that
+        # decides which day a message lands on. Make the caller say.
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError(
+                "a timezone-aware datetime is needed here. Pass "
+                "datetime.now(timezone.utc); a naive one would be read as the "
+                "machine's clock and could land on the wrong day."
+            )
+
+        local = now.astimezone(self.tz)
+        window = f"{self.cfg['windowStart']}-{self.cfg['windowEnd']}"
+
+        if local.isoweekday() not in self.cfg["sendDays"]:
+            return (False, NOT_A_SEND_DAY,
+                    f"{local.strftime('%A')} is not a sending day")
+
+        minute = local.hour * 60 + local.minute
+        if not (self.cfg["_start"] <= minute < self.cfg["_end"]):
+            return (False, OUTSIDE_WINDOW,
+                    f"{local.strftime('%H:%M')} is outside {window}")
+
+        return (True, OK, f"{local.strftime('%A %H:%M')}, inside {window}")
+
+    def window_text(self) -> str:
+        """The configured schedule, in words, for the page."""
+        names = {1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu",
+                 5: "Fri", 6: "Sat", 7: "Sun"}
+        days = self.cfg["sendDays"]
+        # A run of consecutive days reads as Mon-Thu rather than a list.
+        if len(days) > 1 and days == list(range(days[0], days[-1] + 1)):
+            spell = f"{names[days[0]]}-{names[days[-1]]}"
+        else:
+            spell = ", ".join(names[d] for d in days)
+        return f"{spell} {self.cfg['windowStart']}-{self.cfg['windowEnd']}"
+
     # ── the claim ────────────────────────────────────────────────────
 
     def claim(self, sender: str, recipient: str, now: datetime) -> Claim:
@@ -345,28 +397,14 @@ class Budget:
             return Claim(False, NOT_A_TEST_RECIPIENT,
                          detail="mode is \"test\" and that address is not in testRecipients")
 
-        # A naive datetime would be read as the machine's local time, which
-        # in a container is UTC — a silent guess at the one input that
-        # decides which day this message lands on. Make the caller say.
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise ValueError(
-                "claim() needs a timezone-aware datetime. Pass "
-                "datetime.now(timezone.utc); a naive one would be read as the "
-                "machine's clock and could land on the wrong day."
-            )
+        # The clock. Asked through window_state so the status page and this
+        # cannot disagree — see the note on that method.
+        allowed, why, detail = self.window_state(now)
+        if not allowed:
+            return Claim(False, why, detail=detail)
 
         local = now.astimezone(self.tz)
         day = local.strftime("%Y-%m-%d")
-
-        if local.isoweekday() not in self.cfg["sendDays"]:
-            return Claim(False, NOT_A_SEND_DAY,
-                         detail=f"{local.strftime('%A')} is not a sending day")
-
-        minute = local.hour * 60 + local.minute
-        if not (self.cfg["_start"] <= minute < self.cfg["_end"]):
-            return Claim(False, OUTSIDE_WINDOW,
-                         detail=f"{local.strftime('%H:%M')} is outside "
-                                f"{self.cfg['windowStart']}-{self.cfg['windowEnd']}")
 
         with self._lock:
             try:
