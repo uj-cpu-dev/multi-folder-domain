@@ -19,7 +19,7 @@ WORKDIR /app
 # so the no-build-tools promise above still holds.
 RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3" "tzdata"
 
-COPY listcheck.py app.py sendbudget.py ./
+COPY listcheck.py app.py sendbudget.py preflight.py ./
 
 # Must match "port" in site.json — deploy.py points Caddy at this.
 EXPOSE 3000
