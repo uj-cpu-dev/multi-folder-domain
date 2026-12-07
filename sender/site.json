@@ -4,7 +4,5 @@
   "port": 3000,
   "s3BucketName": "sender-optouts",
   "dataDir": "/data",
-  "secretEnv": [
-    "SMTP_PASSWORD_ROXY"
-  ]
+  "secretEnv": ["SMTP_PASSWORD_MAIL"]
 }

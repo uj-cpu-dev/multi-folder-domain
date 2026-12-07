@@ -22,7 +22,7 @@
   "mode": "test",
   "_note_mode": "\"test\" can only reach the addresses below. Change to \"live\" when the ten to yourself have landed.",
 
-  "testRecipients": ["uj.dev0913@gmail.com"],
+  "testRecipients": ["b.wells@minimaxproperties.com"],
 
   "smtp": {
     "host": "mail.privateemail.com",
