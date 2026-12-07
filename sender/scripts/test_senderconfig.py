@@ -498,6 +498,39 @@ same_domain = dict(FIXED, senders={
 ok("two senders on the SAME domain may share one mailbox",
    len(sc.identities(same_domain)) == 2)
 
+
+print("\n\033[1mA PASSWORD CAN CONTAIN ANYTHING\033[0m")
+import base64 as _b64
+NASTY = "it's a $tricky #one \"quoted\" with\\backslash and\na newline"
+for _k in ("SMTP_PASSWORD_ROXY", "SMTP_PASSWORD_ROXY_B64"):
+    os.environ.pop(_k, None)
+os.environ["SMTP_PASSWORD_ROXY_B64"] = _b64.b64encode(NASTY.encode()).decode()
+ok("an apostrophe, a dollar, a hash, a quote, a backslash and a newline all "
+   "survive", me.password() == NASTY)
+os.environ.pop("SMTP_PASSWORD_ROXY_B64")
+
+os.environ["SMTP_PASSWORD_ROXY"] = "plain-for-local-runs"
+ok("a plain exported variable still works", me.password() == "plain-for-local-runs")
+os.environ.pop("SMTP_PASSWORD_ROXY")
+
+os.environ["SMTP_PASSWORD_ROXY_B64"] = "this is not base64!!"
+try:
+    me.password()
+    ok("corrupt base64 is caught", False, "it returned something")
+except sc.ConfigFileError as exc:
+    ok("corrupt base64 is caught", True)
+    ok("  and says to redeploy rather than hand-edit", "redeploy" in str(exc))
+os.environ.pop("SMTP_PASSWORD_ROXY_B64")
+
+try:
+    me.password()
+    ok("neither spelling set is still an error", False)
+except sc.ConfigFileError as exc:
+    ok("neither spelling set is still an error", True)
+    ok("  naming both", "SMTP_PASSWORD_ROXY_B64" in str(exc)
+       and "$SMTP_PASSWORD_ROXY " in str(exc), str(exc))
+os.environ["SMTP_PASSWORD_ROXY"] = "s3cret"
+
 print("\n\033[1mTHE SUBMISSION SERVER\033[0m")
 ok("host and port come out", sc.smtp_server(FIXED) == ("mail.privateemail.com", 587))
 for label, block_, needle in [

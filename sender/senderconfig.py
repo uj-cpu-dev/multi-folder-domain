@@ -38,6 +38,8 @@ means something.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import html
 import json
 import os
@@ -184,13 +186,39 @@ class Identity:
         return self.address
 
     def password(self) -> str:
-        """Read at send time, never held. Raises if the secret is absent."""
+        """Read at send time, never held. Raises if the secret is absent.
+
+        Two spellings, both of the same secret:
+
+          SMTP_PASSWORD_X       the password itself, for running this by
+                                hand with the variable exported
+          SMTP_PASSWORD_X_B64   base64, which is how deploy.py passes it
+
+        The second exists because a password can contain any character at
+        all, and no quoting style in a compose .env file survives every
+        one of them. Base64 is letters, digits, + / and =, so nothing in
+        the chain can misread it. It is not secrecy — anyone who can read
+        the file can decode it — it is only about surviving the trip.
+        """
         value = os.environ.get(self.password_env, "")
         if not value:
+            encoded = os.environ.get(f"{self.password_env}_B64", "")
+            if encoded:
+                try:
+                    value = base64.b64decode(encoded, validate=True).decode()
+                except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+                    raise ConfigFileError(
+                        f"${self.password_env}_B64 is not valid base64 "
+                        f"({exc}). deploy.py writes it; if it has been edited "
+                        f"on the server by hand, redeploy instead."
+                    ) from exc
+        if not value:
             raise ConfigFileError(
-                f"sender {self.name!r} needs the password in ${self.password_env}, "
-                "and that is empty. Add it as a repository secret and make sure "
-                "deploy.py passes it into the sender service."
+                f"sender {self.name!r} needs the password in "
+                f"${self.password_env} (or ${self.password_env}_B64), and "
+                "both are empty. Add it as a repository secret named "
+                f"{self.password_env} — deploy.py passes it through on the "
+                "next deploy."
             )
         return value
 

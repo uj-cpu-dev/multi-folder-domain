@@ -493,9 +493,9 @@ def build_compose(sites: list[dict[str, Any]], caddyfile: str = "") -> str:
             env.append(f'      S3_BUCKET: "{site["s3_bucket"]}"')
         if site.get("data_dir"):
             env.append(f'      DATA_DIR: "{site["data_dir"]}"')
-        for var in site.get("secret_env", []):
-            env.append(f'      {var}: "${{{var}:?{var} is not set — add it to '
-                       f'the repository secrets}}"')
+        for var in secrets_for_site(site):
+            env.append(f'      {var}_B64: "${{{var}_B64:?{var} is not set — '
+                       f'add it to the repository secrets}}"')
         lines += [
             f"  {name}:",
             "    build:",
@@ -1029,6 +1029,30 @@ def workflow_secrets() -> dict[str, str]:
             if isinstance(v, str) and v and forwardable(k)}
 
 
+_known_secrets: dict[str, str] | None = None
+
+
+def known_secrets() -> dict[str, str]:
+    """Secrets this run can see, from the workflow blob and the environment.
+
+    Memoised, because the compose file and the .env file both need the
+    same answer and must not be able to disagree about it.
+    """
+    global _known_secrets
+    if _known_secrets is None:
+        found = workflow_secrets()
+        for var, value in os.environ.items():
+            if value and forwardable(var):
+                found.setdefault(var, value)
+        _known_secrets = found
+    return _known_secrets
+
+
+def secrets_for_site(site: dict) -> list[str]:
+    """The variable names this folder gets, patterns already expanded."""
+    return resolve_secret_names(site.get("secret_env", []), known_secrets())
+
+
 def resolve_secret_names(wanted: list[str], known: dict[str, str]) -> list[str]:
     """Expand any trailing-* patterns against the secrets that exist."""
     out: list[str] = []
@@ -1050,23 +1074,22 @@ def secret_env_file(sites: list[dict]) -> str:
     A missing one stops the deploy here, before anything on the server is
     touched, rather than leaving a container that cannot authenticate.
 
-    Values are single-quoted, which compose treats as literal, so a
-    password containing $ or # survives intact. Two characters cannot be
-    represented that way and are refused with a message rather than
-    silently mangled into a password that will not work.
-    """
-    known = workflow_secrets()
-    # A plain exported variable still works, for running deploy.py by hand.
-    for var in list(os.environ):
-        if var not in known and forwardable(var):
-            known.setdefault(var, os.environ[var])
+    Values are base64 encoded, and the variable gets a _B64 suffix.
 
+    That is not for secrecy — anyone who can read the file can decode it.
+    It is because no quoting style in a .env file survives every
+    character: unquoted lets compose interpolate $, single quotes cannot
+    contain an apostrophe, double quotes process backslashes. Base64 is
+    letters, digits, + / and =, so there is nothing left for any parser to
+    misread, and a password can contain absolutely anything.
+    """
+    known = known_secrets()
     wanted: dict[str, str] = {}
     missing: list[str] = []
     empty_patterns: list[str] = []
     for site in sites:
         asked = site.get("secret_env", [])
-        names = resolve_secret_names(asked, known)
+        names = secrets_for_site(site)
         for pattern in [a for a in asked if a.endswith("*")]:
             if not any(n.startswith(pattern[:-1]) for n in names):
                 empty_patterns.append(f"{pattern} (for {site['folder']})")
@@ -1078,13 +1101,14 @@ def secret_env_file(sites: list[dict]) -> str:
             if not value:
                 missing.append(f"{var} (for {site['folder']})")
                 continue
-            if "\n" in value or "\r" in value:
-                fail(f"{var} contains a line break, which cannot go in an "
-                     "environment file. Re-copy the password.")
-            if "'" in value:
-                fail(f"{var} contains a single quote, which cannot be passed "
-                     "through safely here. Change that mailbox password to "
-                     "one without an apostrophe.")
+            if value != value.strip():
+                # Not fatal — it may genuinely end in a space — but it is
+                # almost always a paste that picked up a newline, and the
+                # symptom otherwise is an unexplained authentication
+                # failure hours later.
+                log(f"WARNING: {var} starts or ends with whitespace. It is "
+                    f"being used exactly as given; if authentication fails, "
+                    f"re-paste it without the stray character.")
             wanted[var] = value
 
     if missing or empty_patterns:
@@ -1115,7 +1139,10 @@ def secret_env_file(sites: list[dict]) -> str:
 
     lines = ["# Written by deploy.py. Values come from the repository",
              "# secrets. Never committed, never logged, never printed.",
-             *(f"{k}='{v}'" for k, v in sorted(wanted.items()))]
+             "# Base64 so that no character in a password can be misread by",
+             "# a .env parser. The application decodes it.",
+             *(f"{k}_B64={base64.b64encode(v.encode()).decode()}"
+               for k, v in sorted(wanted.items()))]
     return "\n".join(lines) + "\n"
 
 
