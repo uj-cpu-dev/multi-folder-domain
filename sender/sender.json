@@ -40,7 +40,7 @@
       "hourlyLimit": 100
     }
   },
-  "_note_senders": "CHANGE 'domain' AND EVERYTHING FOLLOWS — the From address, the SMTP username, and the DNS records that get checked before anything sends. 'mailbox' is the part before the @, so this sender is hello@roxyapples.com. 'passwordEnv' is the NAME of the environment variable holding the mailbox password, never the password. hourlyLimit matters because a day's allowance sent in ten minutes breaks the provider's 500-an-hour rule while staying under 550 a day.",
+  "_note_senders": "CHANGE 'domain' AND EVERYTHING FOLLOWS — the From address, the SMTP username, and the DNS records that get checked before anything sends. 'mailbox' is the part before the @, so this sender is hello@roxyapples.com. 'passwordEnv' is the NAME of the environment variable holding that mailbox's password, never the password. One per domain: two senders on different domains may not share a variable, because two mailboxes do not share a password. hourlyLimit matters because a day's allowance sent in ten minutes breaks the provider's 500-an-hour rule while staying under 550 a day.",
 
-  "_note_adding_a_domain": "To test another domain, copy the block above, give it a new name, and change its 'domain'. Each sender keeps its own daily and hourly count. A domain without MX, SPF, DKIM and DMARC is refused before any message is built, and the page says which records are missing."
+  "_note_adding_a_domain": "To test another domain, copy the block above, give it a new name, change its 'domain' and its 'passwordEnv' (e.g. SMTP_PASSWORD_ACME), and add that repository secret. Each sender keeps its own daily and hourly count. A domain without MX, SPF, DKIM and DMARC is refused before any message is built, and the page says which records are missing."
 }

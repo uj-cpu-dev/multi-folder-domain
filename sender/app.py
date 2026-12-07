@@ -13,6 +13,7 @@ import os
 import socket
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from email.parser import BytesParser
 from email.policy import default as email_policy
@@ -22,6 +23,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 import listcheck
+import mailer
 import preflight
 import sendbudget
 import senderconfig
@@ -36,6 +38,7 @@ _budget = None
 _budget_error = ""
 _budget_lock = threading.Lock()
 _ids = {}
+_smtp = {}
 _gate = None
 _gate_lock = threading.Lock()
 
@@ -78,7 +81,8 @@ def budget():
                 # Validated at startup, not at send time: a mistyped From
                 # address should fail the deploy, not the first message.
                 _ids.update(senderconfig.identities(cfg))
-                senderconfig.smtp_server(cfg)
+                host, port = senderconfig.smtp_server(cfg)
+                _smtp.update({"host": host, "port": port})
                 if _budget.clamped_from is not None:
                     print(f"globalDailyCap {_budget.clamped_from} is above the "
                           f"provider ceiling; using "
@@ -222,6 +226,55 @@ def upload_card(message=""):
             "<button type=submit>Check it</button></form></div>")
 
 
+TEST_MESSAGE = mailer.Message(
+    subject="Test from the sender",
+    text=("This is a test message from the sender application.\n\n"
+          "If you are reading it, the whole path works: the config, the "
+          "daily ledger, the DNS check on the sending domain, and the "
+          "connection to the provider.\n\n"
+          "Nothing else has been sent to anybody."),
+)
+
+
+def send_card(ledger, message=""):
+    """One button. Only ever to an address in testRecipients.
+
+    Deliberately not a free-text box: the recipient comes from the config,
+    so this control cannot be used to mail somebody who was never listed,
+    whatever mode the application is in.
+    """
+    if ledger is None or not _ids:
+        return ""
+    recipients = sorted(ledger.cfg["testRecipients"])
+    if not recipients:
+        return ("<div class=card><h2>Send a test</h2><p>There are no "
+                "addresses in 'testRecipients', so there is nobody to test "
+                "with.</p></div>")
+
+    def options(name, values):
+        opts = "".join(f"<option value='{html.escape(v)}'>{html.escape(v)}"
+                       "</option>" for v in values)
+        return f"<select name={name}>{opts}</select>"
+
+    # Escaped: a Message-ID is <...> and a DNS message can contain any
+    # character, so an unescaped note silently disappears into a tag.
+    note = f"<p class=lead>{html.escape(message)}</p>" if message else ""
+    allowed, _why, detail = ledger.window_state(datetime.now(timezone.utc))
+    shut = "" if allowed else (
+        f"<p class=muted>{html.escape(detail)} — the button will be refused "
+        "until the window opens.</p>")
+    return ("<div class=card><h2>Send a test</h2>"
+            f"{note}"
+            "<p>One message, to an address from <code>testRecipients</code>. "
+            "It goes through exactly the same checks as a real send and "
+            "counts against today's allowance.</p>"
+            f"{shut}"
+            "<form method=post action=/send-test>"
+            f"{options('sender', sorted(_ids))} "
+            f"{options('to', recipients)} "
+            "<button type=submit>Send one</button></form></div>")
+
+
 def tile(value, label):
     return f"<div class=tile><b>{value:,}</b><span>{html.escape(label)}</span></div>"
 
@@ -343,10 +396,14 @@ class Handler(BaseHTTPRequestHandler):
             body += senderconfig.budget_card(ledger,
                                              datetime.now(timezone.utc),
                                              _ids, domain_gate())
+        body += send_card(ledger) if ok else ""
         body += upload_card() if ok else ""
         self._send(200 if ok else 503, shell("Sender", body))
 
     def do_POST(self):
+        if self.path.split("?")[0].rstrip("/") == "/send-test":
+            self._send_test()
+            return
         if self.path.split("?")[0].rstrip("/") != "/upload":
             self._send(404, shell("Not found", "<div class=card><h1>Not here</h1></div>"))
             return
@@ -386,6 +443,50 @@ class Handler(BaseHTTPRequestHandler):
                 + results_card(stats, keep, drop, unsure, header, col_name, note,
                                time.time() - started))
         self._send(200, shell("List checked", page))
+
+    def _send_test(self):
+        ok, headline, detail = check_bucket()
+        ledger, why = budget()
+        if ledger is None:
+            self._send(503, shell("Sender", status_card(False,
+                       "Sending rules will not load", why)))
+            return
+
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+        form = urllib.parse.parse_qs(raw)
+        sender = (form.get("sender") or [""])[0]
+        to = (form.get("to") or [""])[0].strip().lower()
+
+        # The recipient must be one the config already named. A posted
+        # address that is not in testRecipients is refused here as well as
+        # inside claim(), because a control that can mail a stranger is a
+        # control somebody will eventually point somewhere else.
+        if to not in ledger.cfg["testRecipients"]:
+            body = (status_card(ok, headline, detail)
+                    + senderconfig.budget_card(ledger,
+                        datetime.now(timezone.utc), _ids, domain_gate())
+                    + send_card(ledger, f"{to!r} is not in testRecipients."))
+            self._send(400, shell("Sender", body))
+            return
+
+        post = mailer.Mailer(ledger, _ids, domain_gate(),
+                             _smtp["host"], _smtp["port"])
+        result = post.send_one(sender, to, TEST_MESSAGE,
+                               datetime.now(timezone.utc))
+        if result.sent:
+            note = (f"Sent to {to}. Message-ID {result.message_id}. "
+                    "It counts against today's allowance.")
+        else:
+            note = f"Not sent — {result.reason}: {result.detail}"
+        print(f"send-test {sender} -> {to}: {result.reason} {result.detail}",
+              flush=True)
+
+        body = (status_card(ok, headline, detail)
+                + senderconfig.budget_card(ledger, datetime.now(timezone.utc),
+                                           _ids, domain_gate())
+                + send_card(ledger, note))
+        self._send(200 if result.sent else 400, shell("Sender", body))
 
     def _page_with(self, ok, headline, detail, message):
         self._send(400, shell("Sender", status_card(ok, headline, detail)

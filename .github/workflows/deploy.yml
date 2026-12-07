@@ -33,6 +33,12 @@ jobs:
     env:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      # Mailbox passwords. Each folder's site.json names the variables it
+      # needs in "secretEnv"; deploy.py reads them from here and writes a
+      # 0600 .env beside the compose file. A name listed there and missing
+      # here stops the deploy before the server is touched. Add one secret
+      # per sending domain.
+      SMTP_PASSWORD_ROXY: ${{ secrets.SMTP_PASSWORD_ROXY }}
       # Everything else lives in config.json, committed with the code.
       # No repository variables to set, nothing to remember in a web form.
 

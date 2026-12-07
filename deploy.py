@@ -172,6 +172,7 @@ BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 # An absolute container path for a folder that needs to keep a file across
 # deploys. Deliberately narrow: this string ends up in a compose file and
 # in a volume mount, so no spaces, no quotes, no shell metacharacters.
+SECRET_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 VOLUME_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,100}$")
 SKIP_DIRS = {"scripts", "__pycache__", "node_modules", ".git", ".github"}
 
@@ -304,6 +305,25 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
                                        "path like /data, with no '..' in it", "broken"))
                 continue
 
+        # Optional. Names of environment variables this folder needs at
+        # RUN time and that must not be in the repository — an SMTP
+        # password, say. The NAMES live in site.json; the VALUES come from
+        # this process's environment, which in CI is the repository
+        # secrets. Nothing secret is ever committed or printed.
+        secret_env = data.get("secretEnv", [])
+        if not isinstance(secret_env, list) or not all(
+                isinstance(v, str) for v in secret_env):
+            problems.append((name, "secretEnv must be a list of variable names",
+                             "broken"))
+            continue
+        secret_env = [v.strip() for v in secret_env if v.strip()]
+        bad = [v for v in secret_env if not SECRET_RE.match(v)]
+        if bad:
+            problems.append((name, f"secretEnv {bad} must be variable NAMES "
+                                   "like SMTP_PASSWORD_ROXY, not values",
+                             "broken"))
+            continue
+
         has_dockerfile = (folder / "Dockerfile").exists()
         if not has_dockerfile and not (folder / "index.html").exists():
             problems.append((name, "no index.html and no Dockerfile — needs one or the other", "broken"))
@@ -318,6 +338,7 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
                 "port": port,
                 "s3_bucket": bucket,
                 "data_dir": data_dir,
+                "secret_env": secret_env,
                 "own_dockerfile": has_dockerfile,
             }
         )
@@ -448,13 +469,19 @@ def build_compose(sites: list[dict[str, Any]], caddyfile: str = "") -> str:
     for site in sites:
         name = site["folder"]
         port = site["port"]
-        # Only the bucket name and the data path. Credentials come from the
-        # instance role, so there is no secret to pass or to leak.
+        # The bucket name and the data path are not secret. Anything
+        # listed in secretEnv is referenced by name only — "${VAR:?...}"
+        # makes compose read it from the .env file beside this one and
+        # refuse to start if it is missing, so the value never appears in
+        # docker-compose.yml, in the deploy log, or in a dry run.
         env: list[str] = []
         if site.get("s3_bucket"):
             env.append(f'      S3_BUCKET: "{site["s3_bucket"]}"')
         if site.get("data_dir"):
             env.append(f'      DATA_DIR: "{site["data_dir"]}"')
+        for var in site.get("secret_env", []):
+            env.append(f'      {var}: "${{{var}:?{var} is not set — add it to '
+                       f'the repository secrets}}"')
         lines += [
             f"  {name}:",
             "    build:",
@@ -949,8 +976,60 @@ def build_payload(sites: list[dict[str, Any]], caddyfile: str, compose: str) -> 
 
         add_text("Caddyfile", caddyfile)
         add_text("docker-compose.yml", compose)
+        if any(s.get("secret_env") for s in sites):
+            # 0600: readable by root, which is what runs docker compose,
+            # and by nobody else who gets a shell on the box.
+            data = secret_env_file(sites).encode()
+            info = tarfile.TarInfo(".env")
+            info.size = len(data)
+            info.mode = 0o600
+            tar.addfile(info, io.BytesIO(data))
 
     return buf.getvalue()
+
+
+def secret_env_file(sites: list[dict]) -> str:
+    """The values behind the names in secretEnv, as a compose .env file.
+
+    Read from this process's environment — in CI, the repository secrets.
+    A missing one stops the deploy here, before anything on the server is
+    touched, rather than leaving a container that cannot authenticate.
+
+    Values are single-quoted, which compose treats as literal, so a
+    password containing $ or # survives intact. Two characters cannot be
+    represented that way and are refused with a message rather than
+    silently mangled into a password that will not work.
+    """
+    wanted: dict[str, str] = {}
+    missing: list[str] = []
+    for site in sites:
+        for var in site.get("secret_env", []):
+            if var in wanted:
+                continue
+            value = os.environ.get(var, "")
+            if not value:
+                missing.append(f"{var} (for {site['folder']})")
+                continue
+            if "\n" in value or "\r" in value:
+                fail(f"{var} contains a line break, which cannot go in an "
+                     "environment file. Re-copy the password.")
+            if "'" in value:
+                fail(f"{var} contains a single quote, which cannot be passed "
+                     "through safely here. Change that mailbox password to "
+                     "one without an apostrophe.")
+            wanted[var] = value
+
+    if missing:
+        fail("These are named in a site.json 'secretEnv' but are not set:\n  "
+             + "\n  ".join(missing)
+             + "\n\nIn GitHub: Settings -> Secrets and variables -> Actions "
+               "-> New repository secret, then make sure the workflow passes "
+               "it through as an env var of the same name.")
+
+    lines = ["# Written by deploy.py. Values come from the repository",
+             "# secrets. Never committed, never logged, never printed.",
+             *(f"{k}='{v}'" for k, v in sorted(wanted.items()))]
+    return "\n".join(lines) + "\n"
 
 
 def wait_for_ssm(instance_id: str, timeout: int = 600) -> None:

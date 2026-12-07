@@ -3,5 +3,8 @@
   "aliases": [],
   "port": 3000,
   "s3BucketName": "sender-optouts",
-  "dataDir": "/data"
+  "dataDir": "/data",
+  "secretEnv": [
+    "SMTP_PASSWORD_ROXY"
+  ]
 }

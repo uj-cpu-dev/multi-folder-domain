@@ -1,4 +1,5 @@
-# Sender — stage 3. Still sends nothing.
+# Sender — stage 4. It can send, one message at a time, to an
+# address named in sender.json's testRecipients and nowhere else.
 #
 # Two dependencies: boto3 for S3, dnspython for the MX lookups. The HTTP
 # server, the CSV reading and the multipart parsing are all standard
@@ -19,7 +20,7 @@ WORKDIR /app
 # so the no-build-tools promise above still holds.
 RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3" "tzdata"
 
-COPY listcheck.py app.py sendbudget.py preflight.py senderconfig.py ./
+COPY listcheck.py app.py sendbudget.py preflight.py senderconfig.py mailer.py ./
 
 # The sending rules. Every number that decides who gets email and
 # when, so a change to them is a commit rather than an edit on the box.
