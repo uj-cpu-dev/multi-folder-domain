@@ -65,7 +65,10 @@ FIXED = {
     "cooldownDays": 30,
     "mode": "test",
     "testRecipients": ["me@example.com"],
-    "senders": {"roofers": {"dailyCap": 10, "hourlyLimit": 100}},
+    "senders": {"roofers": {"domain": "example.com", "mailbox": "hello",
+                            "fromName": "UJ", "passwordEnv": "SMTP_PASSWORD_ROXY",
+                            "dailyCap": 10, "hourlyLimit": 100}},
+    "smtp": {"host": "mail.privateemail.com", "port": 587},
 }
 ADDR = "me@example.com"
 LDN = ZoneInfo("Europe/London")
@@ -173,14 +176,21 @@ ok("and the note does not stop Budget either", budget(noted) is not None)
 print("\n\033[1mNOTHING HAS A DEFAULT\033[0m")
 for key in sorted(sc.KNOWN_KEYS):
     short = {k: v for k, v in FIXED.items() if k != key}
-    try:
-        budget(short)
-        ok(f"without '{key}' it refuses to start", False, "it started")
-    except sb.ConfigError:
-        ok(f"without '{key}' it refuses to start", True)
-    except Exception as exc:                       # noqa: BLE001
-        ok(f"without '{key}' it refuses to start", False,
-           f"{type(exc).__name__}: {exc}")
+    # Budget owns the counting keys; senderconfig owns the envelope and
+    # the server. Each key is required by exactly one of them.
+    checks = [lambda c=short: budget(c),
+              lambda c=short: sc.identities(c),
+              lambda c=short: sc.smtp_server(c)]
+    refused = False
+    for check in checks:
+        try:
+            check()
+        except (sb.ConfigError, sc.ConfigFileError):
+            refused = True
+            break
+        except Exception:                          # noqa: BLE001
+            pass
+    ok(f"without '{key}' it refuses to start", refused, "it started")
 
 for field in ("dailyCap", "hourlyLimit"):
     stripped = {k: v for k, v in FIXED["senders"]["roofers"].items() if k != field}
@@ -365,6 +375,195 @@ failed.mark_failed(c.id, "smtp said no")
 card = sc.budget_card(failed, MON)
 ok("a failed attempt is shown as failed", "1 failed</span>" in card)
 ok("and does not count against the day", "<b>0</b><span>sent today" in card)
+
+
+print("\n\033[1mWHO THE MESSAGE COMES FROM\033[0m")
+ids = sc.identities(FIXED)
+me = ids["roofers"]
+ok("the address is built from domain and mailbox",
+   me.address == "hello@example.com", me.address)
+ok("the From header carries the display name",
+   me.header == "UJ <hello@example.com>", me.header)
+ok("SMTP authenticates as the full address",
+   me.username == "hello@example.com", me.username)
+
+# THE ONE-LINE CHANGE. This is the whole reason 'domain' is its own field.
+swapped = dict(FIXED)
+swapped["senders"] = {"roofers": dict(FIXED["senders"]["roofers"],
+                                      domain="roxyapples.com")}
+moved = sc.identities(swapped)["roofers"]
+ok("changing only 'domain' moves the From address",
+   moved.address == "hello@roxyapples.com", moved.address)
+ok("and the SMTP username with it",
+   moved.username == "hello@roxyapples.com")
+ok("and the domain that gets DNS-checked",
+   moved.domain == "roxyapples.com")
+ok("and nothing still points at the old domain",
+   "example.com" not in (moved.address + moved.header + moved.domain))
+
+print("\n\033[1mAN ENVELOPE THAT IS NOT CLEARLY SPELLED OUT STOPS IT\033[0m")
+def ident_fails(label, needle, **over):
+    entry = dict(FIXED["senders"]["roofers"])
+    for k, v in over.items():
+        if v is None:
+            entry.pop(k, None)
+        else:
+            entry[k] = v
+    try:
+        sc.identities(dict(FIXED, senders={"roofers": entry}))
+        ok(label, False, "it was accepted")
+    except sc.ConfigFileError as exc:
+        ok(label, needle.lower() in str(exc).lower(), str(exc))
+
+for field in ("domain", "mailbox", "fromName", "passwordEnv"):
+    ident_fails(f"no '{field}'", field, **{field: None})
+
+ident_fails("a whole address in 'domain'", "goes in 'mailbox'",
+            domain="hello@roxyapples.com")
+ident_fails("a whole address in 'mailbox'", "just the part before",
+            mailbox="hello@roxyapples.com")
+ident_fails("a domain with no dot", "does not look like a domain",
+            domain="roxyapples")
+ident_fails("a domain with a space", "does not look like a domain",
+            domain="roxy apples.com")
+ident_fails("an empty domain", "must be text", domain="   ")
+ident_fails("a line break in the display name", "line break",
+            fromName="UJ\r\nBcc: someone@else.com")
+ident_fails("the password itself in 'passwordEnv'", "NAME of an environment",
+            passwordEnv="hunter2")
+ident_fails("a key that means nothing", "mean nothing", smtpPassword="x")
+
+ok("a trailing dot on the domain is tolerated",
+   sc.identities(dict(FIXED, senders={"roofers": dict(
+       FIXED["senders"]["roofers"], domain="Roxyapples.COM.")}
+   ))["roofers"].domain == "roxyapples.com")
+
+print("\n\033[1mTHE PASSWORD IS READ, NEVER HELD\033[0m")
+saved = os.environ.pop("SMTP_PASSWORD_ROXY", None)
+try:
+    try:
+        me.password()
+        ok("an absent secret stops the send", False, "it returned something")
+    except sc.ConfigFileError as exc:
+        ok("an absent secret stops the send", True)
+        ok("  naming the variable", "SMTP_PASSWORD_ROXY" in str(exc))
+        ok("  and where it comes from", "repository secret" in str(exc))
+    os.environ["SMTP_PASSWORD_ROXY"] = ""
+    try:
+        me.password()
+        ok("an empty secret is not a password", False)
+    except sc.ConfigFileError:
+        ok("an empty secret is not a password", True)
+    os.environ["SMTP_PASSWORD_ROXY"] = "s3cret"
+    ok("and it is read from the environment at send time",
+       me.password() == "s3cret")
+    ok("the identity itself never stores it",
+       "s3cret" not in repr(me))
+finally:
+    os.environ.pop("SMTP_PASSWORD_ROXY", None)
+    if saved is not None:
+        os.environ["SMTP_PASSWORD_ROXY"] = saved
+
+
+print("\n\033[1mONE SECRET PER DOMAIN\033[0m")
+# Two domains quietly reading one variable is the mistake worth catching:
+# the second mailbox would simply fail to authenticate, hours later.
+two_domains = dict(FIXED, senders={
+    "roxy":  dict(FIXED["senders"]["roofers"], domain="roxyapples.com"),
+    "acme":  dict(FIXED["senders"]["roofers"], domain="acme.com"),
+})
+try:
+    sc.identities(two_domains)
+    ok("two domains sharing one variable is refused", False, "accepted")
+except sc.ConfigFileError as exc:
+    ok("two domains sharing one variable is refused", True)
+    ok("  naming both senders", "'acme'" in str(exc) and "'roxy'" in str(exc))
+    ok("  and both domains", "roxyapples.com" in str(exc) and "acme.com" in str(exc))
+    ok("  and suggesting a name", "SMTP_PASSWORD_ROXY_ACME" in str(exc)
+       or "_ACME" in str(exc), str(exc))
+
+ok("but giving each its own is fine",
+   len(sc.identities(dict(FIXED, senders={
+       "roxy": dict(FIXED["senders"]["roofers"], domain="roxyapples.com",
+                    passwordEnv="SMTP_PASSWORD_ROXY"),
+       "acme": dict(FIXED["senders"]["roofers"], domain="acme.com",
+                    passwordEnv="SMTP_PASSWORD_ACME"),
+   }))) == 2)
+
+# Same domain, two sets of caps, one mailbox — legitimate, must be allowed.
+same_domain = dict(FIXED, senders={
+    "roofers":  dict(FIXED["senders"]["roofers"], dailyCap=6),
+    "plumbers": dict(FIXED["senders"]["roofers"], dailyCap=4),
+})
+ok("two senders on the SAME domain may share one mailbox",
+   len(sc.identities(same_domain)) == 2)
+
+print("\n\033[1mTHE SUBMISSION SERVER\033[0m")
+ok("host and port come out", sc.smtp_server(FIXED) == ("mail.privateemail.com", 587))
+for label, block_, needle in [
+    ("no smtp block",   None,                               "'smtp' is missing"),
+    ("no host",         {"port": 587},                      "host"),
+    ("no port",         {"host": "mail.x.com"},             "port"),
+    ("port as text",    {"host": "mail.x.com", "port": "587"}, "port number"),
+    ("port out of range", {"host": "mail.x.com", "port": 0}, "port number"),
+    ("a stray key",     {"host": "m.x.com", "port": 587, "user": "me"}, "mean"),
+]:
+    cfg_ = {k: v for k, v in FIXED.items() if k != "smtp"}
+    if block_ is not None:
+        cfg_["smtp"] = block_
+    try:
+        sc.smtp_server(cfg_)
+        ok(f"{label} is refused", False, "it was accepted")
+    except sc.ConfigFileError as exc:
+        ok(f"{label} is refused", needle.lower() in str(exc).lower(), str(exc))
+
+print("\n\033[1mTHE PAGE REPORTS WHAT DNS SAYS\033[0m")
+import preflight as pf
+
+KEY = "p=" + "M" * 200
+def zone_for(ready=True):
+    def resolve(name, rtype):
+        name = name.rstrip(".")
+        if rtype == "MX" and name == "example.com":
+            return ["10 mx1.privateemail.com."]
+        if rtype == "TXT" and name == "example.com":
+            return ["v=spf1 include:spf.privateemail.com ~all"]
+        if rtype == "TXT" and name == "privateemail._domainkey.example.com":
+            return [f"v=DKIM1; k=rsa; {KEY}"] if ready else []
+        if rtype == "TXT" and name == "_dmarc.example.com":
+            return ["v=DMARC1; p=none; rua=mailto:me@example.com"] if ready else []
+        if rtype == "NS" and name == "example.com":
+            return ["ns1.registrar-servers.com."]
+        return []
+    return resolve
+
+good = sc.domain_lines(ids, pf.DomainGate(zone_for(True)))
+ok("a ready domain says ready", "t-keep" in good and ">ready<" in good)
+ok("and names the DKIM selector", "privateemail" in good)
+ok("and the domain itself", "example.com" in good)
+
+bad = sc.domain_lines(ids, pf.DomainGate(zone_for(False)))
+ok("a half-set-up domain says it cannot send", "cannot send" in bad)
+ok("and lists what is missing", "DKIM" in bad and "DMARC" in bad)
+
+def broken(name, rtype):
+    raise pf.LookupFailed("timed out")
+blip = sc.domain_lines(ids, pf.DomainGate(broken))
+ok("a resolver that cannot answer is not reported as a missing record",
+   "cannot send" in blip or "cannot check" in blip)
+ok("and it does not claim the records are absent",
+   "no MX" not in blip)
+
+ok("no gate, no section", sc.domain_lines(ids, None) == "")
+
+print("\n\033[1mTHE PANEL CARRIES THE FROM ADDRESS\033[0m")
+b2 = budget()
+card = sc.budget_card(b2, MON, ids, pf.DomainGate(zone_for(True)))
+ok("the sender's address is on the page", "hello@example.com" in card)
+ok("and its domain's verdict", ">ready<" in card)
+card = sc.budget_card(b2, MON)
+ok("and without identities the panel still renders", "<h2>Today</h2>" in card)
+ok("showing a dash instead of an address", "&mdash;" in card)
 
 print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m\n")
 sys.exit(1 if FAIL else 0)

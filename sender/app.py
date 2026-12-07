@@ -22,6 +22,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 import listcheck
+import preflight
 import sendbudget
 import senderconfig
 
@@ -34,6 +35,30 @@ _s3 = None
 _budget = None
 _budget_error = ""
 _budget_lock = threading.Lock()
+_ids = {}
+_gate = None
+_gate_lock = threading.Lock()
+
+
+def domain_gate():
+    """One DomainGate for the process, so DNS is asked once per domain
+    every fifteen minutes rather than once per page load."""
+    global _gate
+    with _gate_lock:
+        if _gate is None:
+            try:
+                resolve = preflight.live_resolver(timeout=5.0)
+            except Exception as exc:                      # noqa: BLE001
+                # dnspython absent, or no resolver configured. Never raise
+                # into a request handler: a gate that cannot look anything
+                # up still refuses every domain, and the page says why
+                # instead of returning a 500 with nothing in it.
+                why = f"{type(exc).__name__}: {exc}"
+
+                def resolve(name, rtype, _why=why):
+                    raise preflight.LookupFailed(_why)
+            _gate = preflight.DomainGate(resolve)
+        return _gate
 
 
 def budget():
@@ -48,8 +73,12 @@ def budget():
     with _budget_lock:
         if _budget is None and not _budget_error:
             try:
-                _budget = sendbudget.Budget(senderconfig.ledger_path(),
-                                            senderconfig.load())
+                cfg = senderconfig.load()
+                _budget = sendbudget.Budget(senderconfig.ledger_path(), cfg)
+                # Validated at startup, not at send time: a mistyped From
+                # address should fail the deploy, not the first message.
+                _ids.update(senderconfig.identities(cfg))
+                senderconfig.smtp_server(cfg)
                 if _budget.clamped_from is not None:
                     print(f"globalDailyCap {_budget.clamped_from} is above the "
                           f"provider ceiling; using "
@@ -283,6 +312,19 @@ class Handler(BaseHTTPRequestHandler):
                     datetime.now(timezone.utc))
                 payload["window"] = {"open": allowed, "why": code or "ok",
                                      "detail": text}
+                payload["senders"] = {}
+                for name, who in _ids.items():
+                    entry = {"from": who.header, "domain": who.domain}
+                    try:
+                        check = domain_gate().check(who.domain)
+                        entry["ready"] = check.ready
+                        entry["dns"] = (check.summary() if not check.ready
+                                        else f"MX, SPF, DKIM on "
+                                             f"{check.dkim_selector}, DMARC")
+                    except Exception as exc:              # noqa: BLE001
+                        entry["ready"] = False
+                        entry["dns"] = f"{type(exc).__name__}: {exc}"
+                    payload["senders"][name] = entry
             self._send(200 if payload["ok"] else 503,
                        json.dumps(payload, default=str),
                        "application/json")
@@ -299,7 +341,8 @@ class Handler(BaseHTTPRequestHandler):
         body = status_card(ok, headline, detail)
         if ledger is not None:
             body += senderconfig.budget_card(ledger,
-                                             datetime.now(timezone.utc))
+                                             datetime.now(timezone.utc),
+                                             _ids, domain_gate())
         body += upload_card() if ok else ""
         self._send(200 if ok else 503, shell("Sender", body))
 

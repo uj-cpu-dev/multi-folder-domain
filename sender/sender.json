@@ -1,5 +1,5 @@
 {
-  "_note": "Every number that decides who gets email and when. No key has a default — remove one and the container refuses to start. Keys beginning with _ are notes and are ignored.",
+  "_note": "Every number and name that decides who gets email, from whom, and when. No key has a default — remove one and the container refuses to start, which fails the healthcheck and rolls the release back. Keys beginning with _ are notes and are ignored.",
 
   "timezone": "Europe/London",
   "_note_timezone": "The one line that moves the sending day. Any IANA name.",
@@ -14,7 +14,7 @@
   "_note_providerDailyLimit": "Namecheap's written answer. A ceiling, not a target — globalDailyCap is clamped to it.",
 
   "globalDailyCap": 10,
-  "_note_globalDailyCap": "What we actually send in a day, across every sender. Raise this slowly: 10, then 50 for a week, then up.",
+  "_note_globalDailyCap": "What we actually send in a day, across every sender. Raise slowly: 10, then 50 for a week, then up.",
 
   "cooldownDays": 30,
   "_note_cooldownDays": "No address hears from us twice inside this many days, from any sender.",
@@ -22,15 +22,25 @@
   "mode": "test",
   "_note_mode": "\"test\" can only reach the addresses below. Change to \"live\" when the ten to yourself have landed.",
 
-  "testRecipients": [
-    "uj.dev0913@gmail.com"
-  ],
+  "testRecipients": ["uj.dev0913@gmail.com"],
+
+  "smtp": {
+    "host": "mail.privateemail.com",
+    "port": 587
+  },
+  "_note_smtp": "Submission, STARTTLS. The same host for every Namecheap domain.",
 
   "senders": {
-    "roofers": {
+    "mail": {
+      "domain": "mail-activity.com",
+      "mailbox": "info",
+      "fromName": "Wayne Rooney",
+      "passwordEnv": "SMTP_PASSWORD_MAIL",
       "dailyCap": 10,
       "hourlyLimit": 100
     }
   },
-  "_note_senders": "Per-sender limits. hourlyLimit matters because a day's allowance sent in ten minutes breaks the provider's 500-an-hour rule even while staying under 550 a day."
+  "_note_senders": "CHANGE 'domain' AND EVERYTHING FOLLOWS — the From address, the SMTP username, and the DNS records that get checked before anything sends. 'mailbox' is the part before the @, so this sender is hello@roxyapples.com. 'passwordEnv' is the NAME of the environment variable holding the mailbox password, never the password. hourlyLimit matters because a day's allowance sent in ten minutes breaks the provider's 500-an-hour rule while staying under 550 a day.",
+
+  "_note_adding_a_domain": "To test another domain, copy the block above, give it a new name, and change its 'domain'. Each sender keeps its own daily and hourly count. A domain without MX, SPF, DKIM and DMARC is refused before any message is built, and the page says which records are missing."
 }
