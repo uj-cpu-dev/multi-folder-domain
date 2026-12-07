@@ -172,7 +172,20 @@ BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 # An absolute container path for a folder that needs to keep a file across
 # deploys. Deliberately narrow: this string ends up in a compose file and
 # in a volume mount, so no spaces, no quotes, no shell metacharacters.
-SECRET_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+# A variable NAME, optionally ending in * to mean "every secret that
+# starts with this". The prefix must be long enough to be deliberate,
+# so "*" or "S*" cannot sweep in credentials that are nothing to do
+# with this folder.
+SECRET_RE = re.compile(r"^[A-Z][A-Z0-9_]{3,63}\*?$")
+# Never handed to a container, whatever a pattern matches.
+NEVER_FORWARD = {"GITHUB_TOKEN", "AWS_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
+                 "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+                 "ALL_SECRETS"}
+
+
+def forwardable(name: str) -> bool:
+    """GitHub spells github_token in lower case, so compare without case."""
+    return name.upper() not in NEVER_FORWARD
 VOLUME_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,100}$")
 SKIP_DIRS = {"scripts", "__pycache__", "node_modules", ".git", ".github"}
 
@@ -320,7 +333,8 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
         bad = [v for v in secret_env if not SECRET_RE.match(v)]
         if bad:
             problems.append((name, f"secretEnv {bad} must be variable NAMES "
-                                   "like SMTP_PASSWORD_ROXY, not values",
+                                   "like SMTP_PASSWORD_MAIL, or a prefix like "
+                                   "SMTP_PASSWORD_*, never a value",
                              "broken"))
             continue
 
@@ -988,6 +1002,47 @@ def build_payload(sites: list[dict[str, Any]], caddyfile: str, compose: str) -> 
     return buf.getvalue()
 
 
+def workflow_secrets() -> dict[str, str]:
+    """Every secret this run can see, by name.
+
+    GitHub does not put secrets into the environment by itself — each one
+    has to be named in the workflow. That is a second place to remember a
+    name, and a name remembered in two places is a name that will one day
+    disagree with itself. So the workflow forwards the whole set once, as
+    JSON, and nothing in it ever needs editing again when a mailbox is
+    added.
+
+    Values are never logged or printed. Names are, because a list of names
+    is exactly what you need to see when one does not match.
+    """
+    blob = os.environ.get("ALL_SECRETS", "").strip()
+    if not blob:
+        return {}
+    try:
+        data = json.loads(blob)
+    except json.JSONDecodeError as exc:
+        fail(f"ALL_SECRETS is not valid JSON ({exc.msg}). It should be "
+             "set in the workflow to ${{ toJSON(secrets) }}.")
+    if not isinstance(data, dict):
+        fail("ALL_SECRETS should be a JSON object of secret names to values.")
+    return {k: v for k, v in data.items()
+            if isinstance(v, str) and v and forwardable(k)}
+
+
+def resolve_secret_names(wanted: list[str], known: dict[str, str]) -> list[str]:
+    """Expand any trailing-* patterns against the secrets that exist."""
+    out: list[str] = []
+    for item in wanted:
+        if item.endswith("*"):
+            prefix = item[:-1]
+            hits = sorted(k for k in known
+                          if k.startswith(prefix) and forwardable(k))
+            out.extend(hits)
+        elif forwardable(item):
+            out.append(item)
+    return sorted(dict.fromkeys(out))
+
+
 def secret_env_file(sites: list[dict]) -> str:
     """The values behind the names in secretEnv, as a compose .env file.
 
@@ -1000,13 +1055,26 @@ def secret_env_file(sites: list[dict]) -> str:
     represented that way and are refused with a message rather than
     silently mangled into a password that will not work.
     """
+    known = workflow_secrets()
+    # A plain exported variable still works, for running deploy.py by hand.
+    for var in list(os.environ):
+        if var not in known and forwardable(var):
+            known.setdefault(var, os.environ[var])
+
     wanted: dict[str, str] = {}
     missing: list[str] = []
+    empty_patterns: list[str] = []
     for site in sites:
-        for var in site.get("secret_env", []):
+        asked = site.get("secret_env", [])
+        names = resolve_secret_names(asked, known)
+        for pattern in [a for a in asked if a.endswith("*")]:
+            if not any(n.startswith(pattern[:-1]) for n in names):
+                empty_patterns.append(f"{pattern} (for {site['folder']})")
+        site["resolved_secrets"] = names
+        for var in names:
             if var in wanted:
                 continue
-            value = os.environ.get(var, "")
+            value = known.get(var, "")
             if not value:
                 missing.append(f"{var} (for {site['folder']})")
                 continue
@@ -1019,12 +1087,31 @@ def secret_env_file(sites: list[dict]) -> str:
                      "one without an apostrophe.")
             wanted[var] = value
 
-    if missing:
-        fail("These are named in a site.json 'secretEnv' but are not set:\n  "
-             + "\n  ".join(missing)
-             + "\n\nIn GitHub: Settings -> Secrets and variables -> Actions "
-               "-> New repository secret, then make sure the workflow passes "
-               "it through as an env var of the same name.")
+    if missing or empty_patterns:
+        lines = []
+        if missing:
+            lines.append("Named in a site.json 'secretEnv' but not set:")
+            lines += [f"  {m}" for m in missing]
+        if empty_patterns:
+            lines.append("These patterns matched no secret at all:")
+            lines += [f"  {p}" for p in empty_patterns]
+        visible = sorted(workflow_secrets())
+        lines.append("")
+        if visible:
+            lines.append("Secrets this workflow can see (names only):")
+            lines += [f"  {n}" for n in visible]
+            lines.append("")
+            lines.append("If the one you want is in that list, the name in "
+                         "site.json does not match it. If it is not in the "
+                         "list, add it in GitHub: Settings -> Secrets and "
+                         "variables -> Actions -> New repository secret.")
+        else:
+            lines.append("This run can see NO repository secrets at all, "
+                         "which means the workflow is not forwarding them. "
+                         "The job's env: block needs this one line:")
+            lines.append("")
+            lines.append("    ALL_SECRETS: ${{ toJSON(secrets) }}")
+        fail("\n".join(lines))
 
     lines = ["# Written by deploy.py. Values come from the repository",
              "# secrets. Never committed, never logged, never printed.",
