@@ -58,7 +58,7 @@ import re
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 try:
@@ -571,6 +571,42 @@ class Budget:
             "cooldownDays": self.cfg["cooldownDays"],
             "suppressed": self.suppressed_count(),
         }
+
+    def history(self, now: datetime, days: int = 30) -> list[dict[str, Any]]:
+        """One row per calendar day, oldest first, including empty days.
+
+        The dashboard draws this. An empty day has to be present as a zero
+        rather than missing, or a quiet week looks like a short month.
+        """
+        local = now.astimezone(self.tz)
+        rows = {}
+        with self._lock:
+            for day, status, n in self._db.execute(
+                "select local_day, status, count(*) from send_log"
+                " group by local_day, status"
+            ).fetchall():
+                slot = rows.setdefault(day, {"sent": 0, "failed": 0})
+                if status in ("sending", "sent"):
+                    slot["sent"] += n
+                else:
+                    slot["failed"] += n
+        out = []
+        for back in range(days - 1, -1, -1):
+            d = (local - timedelta(days=back)).strftime("%Y-%m-%d")
+            got = rows.get(d, {"sent": 0, "failed": 0})
+            out.append({"day": d,
+                        "weekday": (local - timedelta(days=back)).isoweekday(),
+                        "sent": got["sent"], "failed": got["failed"]})
+        return out
+
+    def recent(self, limit: int = 25) -> list[dict[str, Any]]:
+        """The newest rows, for the activity list. Read-only."""
+        with self._lock:
+            rows = self._db.execute(
+                "select created_at, sender, recipient, status, error, message_id"
+                " from send_log order by id desc limit ?", (limit,)).fetchall()
+        return [{"at": r[0], "sender": r[1], "recipient": r[2], "status": r[3],
+                 "error": r[4] or "", "message_id": r[5] or ""} for r in rows]
 
     # ── the opt-out list ─────────────────────────────────────────────
 

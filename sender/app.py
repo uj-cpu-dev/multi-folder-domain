@@ -27,6 +27,7 @@ import mailer
 import preflight
 import sendbudget
 import senderconfig
+import ui
 
 BUCKET = os.environ.get("S3_BUCKET", "").strip()
 PORT = int(os.environ.get("PORT", "3000"))
@@ -383,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
                        "application/json")
             return
         if path != "/":
-            self._send(404, shell("Not found", "<div class=card><h1>Not here</h1></div>"))
+            self._send(404, "<!DOCTYPE html><title>Not found</title><p>Not here.</p>")
             return
         ledger, why = budget()
         if ok and why:
@@ -391,21 +392,17 @@ class Handler(BaseHTTPRequestHandler):
             # same rollback — a container that cannot say how many messages
             # a day it is allowed has no business being the live one.
             ok, headline, detail = False, "Sending rules will not load", why
-        body = status_card(ok, headline, detail)
-        if ledger is not None:
-            body += senderconfig.budget_card(ledger,
-                                             datetime.now(timezone.utc),
-                                             _ids, domain_gate())
-        body += send_card(ledger) if ok else ""
-        body += upload_card() if ok else ""
-        self._send(200 if ok else 503, shell("Sender", body))
+        self._send(200 if ok else 503, ui.page(
+            title="Sender", ok=ok, headline=headline, detail=detail,
+            ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
+            now=datetime.now(timezone.utc), active="dash"))
 
     def do_POST(self):
         if self.path.split("?")[0].rstrip("/") == "/send-test":
             self._send_test()
             return
         if self.path.split("?")[0].rstrip("/") != "/upload":
-            self._send(404, shell("Not found", "<div class=card><h1>Not here</h1></div>"))
+            self._send(404, "<!DOCTYPE html><title>Not found</title><p>Not here.</p>")
             return
         ok, headline, detail = check_bucket()
 
@@ -439,17 +436,22 @@ class Handler(BaseHTTPRequestHandler):
                  "domains": len(domains), "unusable": unusable}
         col_name = header[col] if header and col < len(header) else f"column {col + 1}"
 
-        page = (status_card(ok, headline, detail)
-                + results_card(stats, keep, drop, unsure, header, col_name, note,
-                               time.time() - started))
-        self._send(200, shell("List checked", page))
+        self._send(200, ui.page(
+            title="Sender", ok=ok, headline=headline, detail=detail,
+            ledger=budget()[0], ids=_ids, gate=domain_gate(), smtp=_smtp,
+            now=datetime.now(timezone.utc), active="lists",
+            results=results_card(stats, keep, drop, unsure, header, col_name,
+                                 note, time.time() - started)))
 
     def _send_test(self):
         ok, headline, detail = check_bucket()
         ledger, why = budget()
         if ledger is None:
-            self._send(503, shell("Sender", status_card(False,
-                       "Sending rules will not load", why)))
+            self._send(503, ui.page(
+                title="Sender", ok=False,
+                headline="Sending rules will not load", detail=why,
+                ledger=None, ids={}, gate=None, smtp={},
+                now=datetime.now(timezone.utc)))
             return
 
         length = int(self.headers.get("Content-Length") or 0)
@@ -463,11 +465,11 @@ class Handler(BaseHTTPRequestHandler):
         # inside claim(), because a control that can mail a stranger is a
         # control somebody will eventually point somewhere else.
         if to not in ledger.cfg["testRecipients"]:
-            body = (status_card(ok, headline, detail)
-                    + senderconfig.budget_card(ledger,
-                        datetime.now(timezone.utc), _ids, domain_gate())
-                    + send_card(ledger, f"{to!r} is not in testRecipients."))
-            self._send(400, shell("Sender", body))
+            self._send(400, ui.page(
+                title="Sender", ok=ok, headline=headline, detail=detail,
+                ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
+                now=datetime.now(timezone.utc), active="send",
+                send_note=f"{to!r} is not in testRecipients."))
             return
 
         post = mailer.Mailer(ledger, _ids, domain_gate(),
@@ -482,15 +484,16 @@ class Handler(BaseHTTPRequestHandler):
         print(f"send-test {sender} -> {to}: {result.reason} {result.detail}",
               flush=True)
 
-        body = (status_card(ok, headline, detail)
-                + senderconfig.budget_card(ledger, datetime.now(timezone.utc),
-                                           _ids, domain_gate())
-                + send_card(ledger, note))
-        self._send(200 if result.sent else 400, shell("Sender", body))
+        self._send(200 if result.sent else 400, ui.page(
+            title="Sender", ok=ok, headline=headline, detail=detail,
+            ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
+            now=datetime.now(timezone.utc), active="send", send_note=note))
 
     def _page_with(self, ok, headline, detail, message):
-        self._send(400, shell("Sender", status_card(ok, headline, detail)
-                              + upload_card(message)))
+        self._send(400, ui.page(
+            title="Sender", ok=ok, headline=headline, detail=detail,
+            ledger=budget()[0], ids=_ids, gate=domain_gate(), smtp=_smtp,
+            now=datetime.now(timezone.utc), active="lists", list_note=message))
 
 
 if __name__ == "__main__":

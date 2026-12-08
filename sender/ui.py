@@ -1,0 +1,760 @@
+"""The whole page, in one place.
+
+app.py decides things; this file draws them. Keeping the markup here means
+a change to how it looks cannot accidentally change who gets email.
+
+HONEST EMPTY STATES
+
+Half of this dashboard is waiting on machinery that does not exist yet —
+bounces and replies need an IMAP reader, warm-up needs a policy, lists
+need their own tables. Those panels say so, by name, instead of showing a
+zero that looks like a measurement. A zero and "not built" look identical
+on a screen and mean opposite things, and the one that matters is whether
+you can trust the number beside it.
+
+Everything else on the page is read from the ledger, the config and the
+DNS gate, so what you see is what the box actually believes.
+"""
+
+from __future__ import annotations
+
+import html
+from datetime import datetime
+from typing import Any
+
+E = html.escape
+
+CSS = """
+:root{
+  --bg:#09090e; --glow-a:#1b1140; --glow-b:#07211f;
+  --card:#111118; --card-2:#16161f; --line:rgba(255,255,255,.075);
+  --ink:#f3f4f8; --soft:#8d90a3; --faint:#5f6276;
+  --c-send:#22d3ee; --c-reply:#8b5cf6; --c-bounce:#f43f5e;
+  --c-warm:#fb923c; --c-blue:#3b82f6; --c-pink:#ec4899; --c-green:#34d399;
+  --good:#34d399; --warn:#fbbf24; --bad:#f43f5e;
+  --display:"Figtree",ui-sans-serif,-apple-system,system-ui,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--display);
+  font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;
+  background-image:
+    radial-gradient(800px 420px at 18% -8%,var(--glow-a),transparent 65%),
+    radial-gradient(760px 420px at 88% 4%,var(--glow-b),transparent 62%);
+  background-attachment:fixed}
+h1,h2,h3{margin:0;text-wrap:balance}
+.mono{font-family:var(--mono);font-size:.85em;letter-spacing:-.02em}
+:focus-visible{outline:2px solid var(--c-send);outline-offset:2px;border-radius:8px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+button{font:inherit;color:inherit}
+a{color:var(--c-send)}
+
+.top{display:flex;align-items:center;gap:16px;padding:12px 20px;
+  border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20;
+  background:rgba(9,9,14,.78);backdrop-filter:blur(14px);flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:10px;flex:none}
+.logo .mk{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;
+  font-weight:800;font-size:12px;color:#06111a;
+  background:linear-gradient(140deg,var(--c-send),var(--c-reply))}
+.logo b{font-size:15.5px;font-weight:700;letter-spacing:-.02em}
+.topnav{display:flex;gap:4px;flex-wrap:wrap}
+.topnav button{background:none;border:0;font-size:13.5px;font-weight:500;
+  color:var(--soft);padding:7px 12px;border-radius:9px;cursor:pointer}
+.topnav button:hover{color:var(--ink);background:var(--card)}
+.topnav button[aria-current="page"]{color:var(--c-send);font-weight:600}
+.grow{flex:1}
+.me{display:flex;align-items:center;gap:9px;background:var(--card);
+  border:1px solid var(--line);border-radius:999px;padding:4px 12px 4px 4px}
+.me .av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
+  font-weight:700;font-size:12px;color:#0a0a12;
+  background:linear-gradient(140deg,var(--c-warm),var(--c-pink))}
+.me b{font-size:13px;font-weight:600}
+@media(max-width:900px){.me b{display:none}}
+
+.frame{display:flex;align-items:flex-start;gap:16px;padding:16px 20px 60px}
+.side{width:244px;flex:none;position:sticky;top:76px}
+.panel{flex:1;min-width:0}
+@media(max-width:980px){.frame{flex-direction:column;padding:12px 16px 50px}
+  .side{width:100%;position:static}}
+
+.navcard{background:var(--card);border:1px solid var(--line);border-radius:16px;
+  padding:8px;margin-bottom:14px}
+.navitem{display:flex;align-items:center;gap:11px;width:100%;background:none;
+  border:0;padding:9px 10px;border-radius:11px;cursor:pointer;color:var(--soft);
+  font-size:13.5px;text-align:left}
+.navitem:hover{background:var(--card-2);color:var(--ink)}
+.navitem[aria-current="page"]{background:var(--card-2);color:var(--ink);font-weight:600}
+.navitem[aria-current="page"] .ico{border-color:transparent;
+  background:linear-gradient(140deg,var(--c-send),var(--c-reply))}
+.navitem[aria-current="page"] .ico svg{stroke:#06111a}
+.ico{width:26px;height:26px;border-radius:8px;background:var(--card-2);
+  border:1px solid var(--line);display:grid;place-items:center;flex:none}
+.ico svg{width:14px;height:14px;stroke:var(--soft);fill:none;stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round}
+.cnt{margin-left:auto;font-size:11px;color:var(--faint);
+  font-variant-numeric:tabular-nums}
+.domlist{padding:2px 4px 6px}
+.domrow{display:flex;align-items:center;gap:10px;width:100%;background:none;
+  border:0;padding:7px 8px;border-radius:10px;cursor:pointer;text-align:left}
+.domrow:hover,.domrow[aria-pressed="true"]{background:var(--card-2)}
+.domrow[aria-pressed="true"] .dnm{color:var(--ink);font-weight:600}
+.domav{width:26px;height:26px;border-radius:9px;flex:none;display:grid;
+  place-items:center;font-size:10px;font-weight:700;color:#0a0a12}
+.dmeta{flex:1;min-width:0}
+.dnm{display:block;font-size:12px;color:var(--soft);font-family:var(--mono);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsub{display:block;font-size:10px;color:var(--faint)}
+.st{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.st.ok{background:var(--good)} .st.hm{background:var(--warn)}
+.st.no{background:var(--bad)} .st.off{background:var(--faint)}
+
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;
+  padding:16px 18px;margin-bottom:14px}
+.ch{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.ch h2{font-size:14px;font-weight:600}
+.grid2{display:grid;grid-template-columns:1.65fr 1fr;gap:14px;align-items:start}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;align-items:start}
+.grid2>*,.grid4>*{min-width:0}
+@media(max-width:1080px){.grid2{grid-template-columns:1fr}
+  .grid4{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:560px){.grid4{grid-template-columns:1fr}}
+
+.strip{display:grid;grid-template-columns:repeat(4,1fr);gap:22px}
+@media(max-width:860px){.strip{grid-template-columns:repeat(2,1fr);gap:16px}}
+@media(max-width:420px){.strip{grid-template-columns:1fr}}
+.stat .lab{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--soft)}
+.stat .val{margin-left:auto;font-size:15px;font-weight:700;color:var(--ink);
+  font-variant-numeric:tabular-nums}
+.meter{height:4px;border-radius:3px;background:var(--card-2);margin-top:9px;
+  overflow:hidden}
+.meter i{display:block;height:100%;border-radius:3px}
+
+.chartbox{overflow-x:auto;max-width:100%}
+.chartbox svg{display:block}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:11.5px;color:var(--soft);
+  margin-top:10px}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.ringwrap{display:grid;place-items:center;padding:4px 0 10px;position:relative}
+.ringmid{position:absolute;text-align:center}
+.ringmid b{display:block;font-size:27px;font-weight:700;letter-spacing:-.025em;
+  font-variant-numeric:tabular-nums}
+.ringmid span{font-size:11px;color:var(--soft)}
+.ringkeys{display:grid;grid-template-columns:1fr 1fr;gap:7px 12px;font-size:11.5px}
+.ringkeys div{display:flex;align-items:center;gap:7px;color:var(--soft)}
+.ringkeys b{margin-left:auto;color:var(--ink);font-weight:600;
+  font-variant-numeric:tabular-nums}
+
+.mini{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px}
+.mini .t{font-size:12.5px;color:var(--soft)}
+.mini .pc{font-size:12.5px;font-weight:700;margin:2px 0 6px}
+.mini .arcwrap{display:grid;place-items:center;position:relative;margin:2px 0}
+.mini .big{text-align:center;font-size:19px;font-weight:700;letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums;margin-top:6px}
+.mini .link{display:block;text-align:center;font-size:11.5px;color:var(--soft);
+  margin-top:7px;padding-bottom:5px;border-bottom:2px solid;width:72px;
+  margin-inline:auto}
+
+.feed{display:flex;flex-direction:column;gap:7px}
+.fitem{display:flex;align-items:center;gap:11px;background:var(--card-2);
+  border:1px solid var(--line);border-radius:12px;padding:9px 11px}
+.fico{width:30px;height:30px;border-radius:9px;flex:none;display:grid;
+  place-items:center;font-size:12px;font-weight:700;color:#0a0a12}
+.fbody{flex:1;min-width:0}
+.fbody b{display:block;font-size:12.5px;font-weight:600;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.fbody span{font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+
+.tbl{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.8px}
+th{text-align:left;font-size:10px;font-weight:600;color:var(--faint);
+  text-transform:uppercase;letter-spacing:.06em;padding:0 8px 8px;
+  border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 8px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:0}
+td.r{text-align:right;font-variant-numeric:tabular-nums}
+td.dim{color:var(--soft)}
+.pill{display:inline-block;font-size:10px;font-weight:600;padding:2px 8px;
+  border-radius:999px;white-space:nowrap}
+.p-ok{background:rgba(52,211,153,.14);color:var(--good)}
+.p-no{background:rgba(244,63,94,.14);color:var(--bad)}
+.p-hm{background:rgba(251,191,36,.14);color:var(--warn)}
+.p-id{background:var(--card-2);color:var(--soft)}
+.p-ac{background:rgba(139,92,246,.16);color:var(--c-reply)}
+.btn{font-size:12.5px;font-weight:600;padding:7px 14px;border-radius:10px;
+  border:1px solid var(--line);background:var(--card-2);cursor:pointer}
+.btn:hover{border-color:rgba(255,255,255,.18)}
+.btn.pri{background:linear-gradient(140deg,var(--c-send),var(--c-reply));
+  border-color:transparent;color:#06111a}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+select,input[type=text],input[type=file]{background:var(--card-2);
+  border:1px solid var(--line);border-radius:10px;color:var(--ink);font:inherit;
+  font-size:12.5px;padding:7px 10px;max-width:100%}
+label.lbl{display:block;font-size:10px;font-weight:600;color:var(--faint);
+  text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px}
+.note{border-left:2px solid var(--c-send);background:rgba(34,211,238,.07);
+  padding:10px 13px;border-radius:0 10px 10px 0;font-size:12.3px;margin-bottom:12px}
+.note.bad{border-left-color:var(--bad);background:rgba(244,63,94,.08)}
+.note.warn{border-left-color:var(--warn);background:rgba(251,191,36,.07)}
+.note.good{border-left-color:var(--good);background:rgba(52,211,153,.07)}
+.note:last-child{margin-bottom:0}
+.env{border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.env .hd{background:var(--card-2);padding:10px 13px;font-size:11.5px;
+  border-bottom:1px solid var(--line)}
+.env .hd div{display:flex;gap:8px;margin:1px 0}
+.env .hd i{font-style:normal;color:var(--faint);width:46px;flex:none}
+.env .bd{padding:13px;white-space:pre-wrap;font-family:var(--mono);font-size:11.8px;
+  line-height:1.7;color:var(--soft)}
+.view{display:none} .view.on{display:block}
+.ribbon{background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:7px 14px;font-size:11.5px;color:var(--soft);text-align:center;
+  margin:0 20px 2px}
+.scopetag{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;
+  background:var(--card);border:1px solid var(--line);border-radius:999px;
+  padding:4px 11px;color:var(--soft)}
+
+/* Not built yet. Deliberately flat and grey: an empty state must not be
+   mistakable for a measurement of zero. */
+.todo{border:1px dashed var(--line);border-radius:14px;padding:18px;
+  background:rgba(255,255,255,.012)}
+.todo b{display:block;font-size:13px;color:var(--soft);margin-bottom:3px}
+.todo p{margin:0;font-size:12.3px;color:var(--faint)}
+.todo .tag{display:inline-block;margin-bottom:8px;font-size:9.5px;font-weight:700;
+  letter-spacing:.07em;text-transform:uppercase;color:var(--faint);
+  border:1px solid var(--line);border-radius:999px;padding:2px 9px}
+"""
+
+ICONS = {
+    "dash": '<rect x="3" y="3" width="7" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="11" width="7" height="10" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>',
+    "send": '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>',
+    "lists": '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    "messages": '<path d="M4 4h16v12H7l-3 3z"/>',
+    "inbox": '<path d="M3 12h5l2 3h4l2-3h5M4 5h16l1 7v7H3v-7z"/>',
+    "activity": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "settings": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
+    "domains": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18"/>',
+}
+
+SECTIONS = [("dash", "Dashboard"), ("send", "Send"), ("lists", "Lists"),
+            ("messages", "Messages"), ("inbox", "Inbox"),
+            ("activity", "Activity"), ("settings", "Settings")]
+
+
+def todo(tag: str, title: str, needs: str) -> str:
+    return (f'<div class=todo><span class=tag>{E(tag)}</span>'
+            f'<b>{E(title)}</b><p>{E(needs)}</p></div>')
+
+
+def _ring(pct: float, colour: str, size: int = 92, w: int = 7) -> str:
+    r = size / 2 - w / 2 - 3
+    circ = 2 * 3.14159 * r
+    on = max(0.0, min(1.0, pct)) * circ
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
+            f'<circle cx="{size/2}" cy="{size/2}" r="{r:.1f}" fill="none" '
+            f'stroke="var(--card-2)" stroke-width="{w}"/>'
+            f'<circle cx="{size/2}" cy="{size/2}" r="{r:.1f}" fill="none" '
+            f'stroke="{colour}" stroke-width="{w}" stroke-linecap="round" '
+            f'stroke-dasharray="{on:.1f} {circ:.1f}" '
+            f'transform="rotate(-90 {size/2} {size/2})"/></svg>')
+
+
+def _mini(title: str, pct_label: str, pct: float, colour: str, big: str,
+          foot: str = "") -> str:
+    """A ring only where a fraction means something. The foot line says what
+    the ring is a fraction OF, which is the part a bare percentage hides."""
+    return (f'<div class=mini><div class=t>{E(title)}</div>'
+            f'<div class=pc style="color:{colour}">{E(pct_label)}</div>'
+            f'<div class=arcwrap>{_ring(pct, colour)}</div>'
+            f'<div class=big>{E(big)}</div>'
+            f'<span class=link style="color:var(--faint);border-color:var(--line)">'
+            f'{E(foot)}</span></div>')
+
+
+# ── the chart, from the ledger ───────────────────────────────────────
+
+def chart(history: list[dict[str, Any]], send_days: list[int]) -> str:
+    """Real rows. A day with nothing is drawn as a stub, not skipped."""
+    L, R, T, B = 44, 636, 18, 206
+    peak = max([h["sent"] + h["failed"] for h in history] + [1])
+    top = max(4, peak + max(1, peak // 4))
+    out = []
+    for i in range(5):
+        y = T + (B - T) * i / 4
+        v = round(top - top * i / 4)
+        out.append(f'<line x1="{L}" y1="{y:.1f}" x2="{R}" y2="{y:.1f}" '
+                   f'stroke="var(--line)"/>'
+                   f'<text x="{L-9}" y="{y+3.5:.1f}" text-anchor="end" font-size="10" '
+                   f'fill="var(--faint)">{v}</text>')
+    w = (R - L) / max(1, len(history))
+    bw = max(4.0, w * 0.46)
+    for i, h in enumerate(history):
+        cx = L + i * w + w / 2
+        sending_day = h["weekday"] in send_days
+        if not h["sent"] and not h["failed"]:
+            col = "var(--card-2)" if sending_day else "rgba(255,255,255,.03)"
+            out.append(f'<rect x="{cx-bw:.1f}" y="{B-4}" width="{bw*2:.1f}" '
+                       f'height="4" rx="1.5" fill="{col}"><title>{E(h["day"])}'
+                       f' — nothing sent</title></rect>')
+            continue
+        h_ok = (B - T) * h["sent"] / top
+        h_bad = (B - T) * h["failed"] / top
+        if h["sent"]:
+            out.append(f'<rect x="{cx-bw-1:.1f}" y="{B-h_ok:.1f}" width="{bw:.1f}" '
+                       f'height="{h_ok:.1f}" rx="2.5" fill="var(--c-send)">'
+                       f'<title>{E(h["day"])}: {h["sent"]} sent</title></rect>')
+        if h["failed"]:
+            out.append(f'<rect x="{cx+1:.1f}" y="{B-h_bad:.1f}" width="{bw:.1f}" '
+                       f'height="{h_bad:.1f}" rx="2.5" fill="var(--c-bounce)">'
+                       f'<title>{E(h["day"])}: {h["failed"]} failed</title></rect>')
+    if history:
+        out.append(f'<text x="{L}" y="{B+26}" font-size="10" fill="var(--faint)">'
+                   f'{E(history[0]["day"][5:])}</text>'
+                   f'<text x="{R}" y="{B+26}" text-anchor="end" font-size="10" '
+                   f'fill="var(--faint)">{E(history[-1]["day"][5:])}</text>')
+    return ('<div class=chartbox><svg viewBox="0 0 660 240" width="660" height="240" '
+            'role="img" aria-label="Messages sent per day over the last 30 days.">'
+            + "".join(out) + "</svg></div>")
+
+
+# ── sidebar ──────────────────────────────────────────────────────────
+
+def sidebar(ledger, ids: dict, gate, now: datetime, active: str) -> str:
+    nav = []
+    for key, label in SECTIONS:
+        cur = ' aria-current="page"' if key == active else ""
+        nav.append(f'<button class=navitem{cur} onclick="go(\'{key}\')">'
+                   f'<span class=ico><svg viewBox="0 0 24 24">{ICONS[key]}</svg>'
+                   f'</span>{E(label)}</button>')
+
+    rows = []
+    palette = [("var(--c-green)", "var(--c-send)"), ("var(--c-warm)", "var(--c-pink)"),
+               ("var(--c-blue)", "var(--c-reply)")]
+    caps = ledger.cfg["_caps"] if ledger else {}
+    total = sum(caps.values()) if caps else 0
+    rows.append(
+        '<button class=domrow aria-pressed="true" onclick="scope(this,null)">'
+        '<span class=domav style="background:linear-gradient(140deg,'
+        'var(--c-send),var(--c-reply))">ALL</span><span class=dmeta>'
+        '<span class=dnm style="font-family:var(--display);font-size:13px">'
+        f'All domains</span><span class=dsub>{total} a day combined</span></span>'
+        '<span class="st off"></span></button>')
+    for i, (name, who) in enumerate(sorted(ids.items())):
+        a, b = palette[i % len(palette)]
+        try:
+            check = gate.check(who.domain) if gate else None
+            dot = "ok" if (check and check.ready) else "no"
+            sub = ("all records present" if (check and check.ready)
+                   else "cannot send — records missing")
+        except Exception:                                      # noqa: BLE001
+            dot, sub = "hm", "DNS could not be checked"
+        rows.append(
+            f'<button class=domrow onclick="scope(this,\'{E(who.domain)}\')">'
+            f'<span class=domav style="background:linear-gradient(140deg,{a},{b})">'
+            f'{E(who.domain[:2].upper())}</span><span class=dmeta>'
+            f'<span class=dnm>{E(who.domain)}</span>'
+            f'<span class=dsub>{E(sub)}</span></span>'
+            f'<span class="st {dot}"></span></button>')
+
+    allowed, _why, detail = (ledger.window_state(now) if ledger
+                             else (False, "", "no config"))
+    return (
+        '<aside class=side>'
+        f'<div class=navcard>{"".join(nav)}</div>'
+        '<div class=navcard>'
+        '<div class=navitem style="cursor:default">'
+        f'<span class=ico><svg viewBox="0 0 24 24">{ICONS["domains"]}</svg></span>'
+        f'Domains<span class=cnt>{len(ids)}</span></div>'
+        f'<div class=domlist>{"".join(rows)}</div></div>'
+        '<div class="navcard" style="padding:14px">'
+        f'<div style="display:flex;gap:8px;font-size:12px;color:var(--soft);'
+        f'margin-bottom:6px"><span class="st {"ok" if allowed else "hm"}"></span>'
+        f'{E(detail)}</div>'
+        f'<div style="display:flex;gap:8px;font-size:12px;color:var(--soft)">'
+        f'<span class="st hm"></span>'
+        f'{E(ledger.cfg["mode"] if ledger else "?")} mode</div>'
+        '</div></aside>')
+
+
+# ── dashboard ────────────────────────────────────────────────────────
+
+def dashboard(ledger, ids: dict, gate, now: datetime) -> str:
+    t = ledger.today(now)
+    used, allow = t["used"], t["allowance"]
+    pct = 0 if allow <= 0 else used / allow
+
+    # How far through today's sending window we are. Only meaningful on a
+    # sending day inside the window; otherwise the ring stays empty and the
+    # label says why, rather than drawing a fraction of nothing.
+    local = now.astimezone(ledger.tz)
+    start, end = ledger.cfg["_start"], ledger.cfg["_end"]
+    minute = local.hour * 60 + local.minute
+    open_now, _code, _why = ledger.window_state(now)
+    if open_now and end > start:
+        win_pct = (minute - start) / (end - start)
+        left = end - minute
+        win_label = f"{left // 60}h {left % 60}m left"
+    else:
+        win_pct, win_label = 0.0, "shut"
+
+    strip = ""
+    for label, val, col, frac in [
+        ("Sent today", used, "var(--c-send)", pct),
+        ("Left today", t["remaining"], "var(--c-reply)",
+         0 if allow <= 0 else t["remaining"] / allow),
+        ("Provider ceiling", t["providerDailyLimit"], "var(--c-warm)", 1.0),
+        ("Opted out", t["suppressed"], "var(--c-blue)", min(1.0, t["suppressed"] / 50)),
+    ]:
+        strip += (f'<div class=stat><div class=lab>'
+                  f'<span style="color:{col}">&#9679;</span>{E(label)}'
+                  f'<span class=val>{val}</span></div>'
+                  f'<div class=meter><i style="width:{frac*100:.0f}%;'
+                  f'background:{col}"></i></div></div>')
+
+    drows = ""
+    for name in sorted(ledger.cfg["_caps"]):
+        who = ids.get(name)
+        counts = t["bySender"].get(name, {})
+        sent = counts.get("sent", 0) + counts.get("sending", 0)
+        failed = counts.get("failed", 0)
+        state, cls = "sending", "p-ok"
+        if who and gate:
+            try:
+                if not gate.check(who.domain).ready:
+                    state, cls = "cannot send", "p-no"
+            except Exception:                                  # noqa: BLE001
+                state, cls = "DNS unknown", "p-hm"
+        drows += (f'<tr><td class=mono>{E(who.domain) if who else E(name)}</td>'
+                  f'<td><span class="pill {cls}">{E(state)}</span></td>'
+                  f'<td class=r>{sent} / {ledger.cfg["_caps"][name]}</td>'
+                  f'<td class=r>{failed}</td>'
+                  f'<td class=r>{t["lastHour"].get(name,0)} / '
+                  f'{t["hourlyLimits"][name]}</td></tr>')
+
+    recent = ledger.recent(6)
+    if recent:
+        feed = ""
+        for r in recent:
+            if r["status"] == "sent":
+                col, chip, cls = "var(--c-green)", "sent", "p-ok"
+            elif r["status"] == "failed":
+                col, chip, cls = "var(--c-bounce)", "failed", "p-no"
+            else:
+                col, chip, cls = "var(--c-warm)", "sending", "p-hm"
+            line = r["error"] or r["message_id"] or r["at"][:19].replace("T", " ")
+            feed += (f'<div class=fitem><span class=fico style="background:{col}">'
+                     f'{E(r["sender"][:2].upper())}</span><span class=fbody>'
+                     f'<b>{E(r["recipient"])}</b><span>{E(line[:64])}</span></span>'
+                     f'<span class="pill {cls}">{E(chip)}</span></div>')
+        feed_card = f'<div class=card><div class=ch><h2>Latest</h2></div>' \
+                    f'<div class=feed>{feed}</div></div>'
+    else:
+        feed_card = ('<div class=card><div class=ch><h2>Latest</h2></div>'
+                     + todo("empty", "Nothing has been sent yet",
+                            "The first message you send appears here, newest "
+                            "first, with what the provider said about it.")
+                     + '</div>')
+
+    clamp = ""
+    if ledger.clamped_from is not None:
+        clamp = (f'<div class="note warn"><b>The daily cap asks for '
+                 f'{ledger.clamped_from}</b>, above the provider ceiling of '
+                 f'{t["providerDailyLimit"]}. Using {allow}.</div>')
+
+    return (
+        clamp +
+        f'<div class=card><div class=ch><h2>Today</h2>'
+        f'<span class=scopetag id=scopetag><span class="st off"></span>'
+        f'<span id=scopename>All domains</span></span></div>'
+        f'<div class=strip>{strip}</div></div>'
+
+        '<div class=grid2>'
+        f'<div class=card><div class=ch><h2>Sent by day</h2>'
+        f'<span class=scopetag style="margin-left:auto">last 30 days</span></div>'
+        f'{chart(ledger.history(now, 30), ledger.cfg["sendDays"])}'
+        '<div class=legend><span><i style="background:var(--c-send)"></i>sent</span>'
+        '<span><i style="background:var(--c-bounce)"></i>failed</span>'
+        '<span><i style="background:var(--card-2)"></i>a sending day with nothing on it</span>'
+        '</div>'
+        '<div class="note" style="margin-top:12px">Delivery and bounce rates are '
+        'not in here yet &mdash; the ledger records what the provider accepted, '
+        'not what happened afterwards. That needs the inbox reader.</div></div>'
+
+        f'<div class=card><div class=ch><h2>Today&rsquo;s allowance</h2></div>'
+        f'<div class=ringwrap>{_ring(pct, "var(--c-send)", 196, 15)}'
+        f'<div class=ringmid><b>{used}</b><span>of {allow} sent</span></div></div>'
+        f'<div class=ringkeys>'
+        f'<div><span class="st" style="background:var(--c-send)"></span>Sent'
+        f'<b>{used}</b></div>'
+        f'<div><span class="st" style="background:var(--c-reply)"></span>Left'
+        f'<b>{t["remaining"]}</b></div>'
+        f'<div><span class="st" style="background:var(--c-warm)"></span>Ceiling'
+        f'<b>{t["providerDailyLimit"]}</b></div>'
+        f'<div><span class="st" style="background:var(--c-blue)"></span>Opted out'
+        f'<b>{t["suppressed"]}</b></div></div></div></div>'
+
+        '<div class=grid4 style="margin-bottom:14px">'
+        + _mini("Today's cap", f"{pct*100:.0f}%", pct, "var(--c-send)",
+                f"{used} / {allow}", "resets at midnight")
+        + _mini("Window", f"{win_pct*100:.0f}%", win_pct, "var(--c-reply)",
+                win_label, E(ledger.window_text()))
+        + f'<div class=mini><div class=t>Deliverability</div>'
+          f'<div class=pc style="color:var(--faint)">&mdash;</div>'
+          f'<div class=arcwrap>{_ring(0, "var(--card-2)")}</div>'
+          f'<div class=big style="color:var(--faint)">no data</div>'
+          f'<span class=link style="color:var(--faint);border-color:var(--line)">'
+          f'needs inbox</span></div>'
+        + f'<div class=mini><div class=t>Reply rate</div>'
+          f'<div class=pc style="color:var(--faint)">&mdash;</div>'
+          f'<div class=arcwrap>{_ring(0, "var(--card-2)")}</div>'
+          f'<div class=big style="color:var(--faint)">no data</div>'
+          f'<span class=link style="color:var(--faint);border-color:var(--line)">'
+          f'needs inbox</span></div>'
+        + '</div>'
+
+        '<div class=grid2>'
+        f'<div class=card><div class=ch><h2>Where each domain stands</h2></div>'
+        f'<div class=tbl><table><thead><tr><th>Domain</th><th>State</th>'
+        f'<th class=r>Today</th><th class=r>Failed</th><th class=r>Last hour</th>'
+        f'</tr></thead><tbody>{drows}</tbody></table></div>'
+        '<div class="note" style="margin-top:12px">Bounce and reply rates per '
+        'domain, warm-up and automatic pausing are not built. Until they are, '
+        'a cap only moves when you move it.</div></div>'
+        f'{feed_card}</div>')
+
+
+# ── other sections ───────────────────────────────────────────────────
+
+def send_view(ledger, ids: dict, note: str = "") -> str:
+    recips = sorted(ledger.cfg["testRecipients"])
+    if not recips:
+        return ('<div class=card>' + todo(
+            "blocked", "No test recipients",
+            "sender.json lists nobody in testRecipients, so there is no "
+            "address this button is allowed to reach.") + '</div>')
+    sel_s = "".join(f'<option value="{E(n)}">{E(n)} &mdash; '
+                    f'{E(ids[n].address) if n in ids else ""}</option>'
+                    for n in sorted(ids))
+    sel_r = "".join(f'<option value="{E(r)}">{E(r)}</option>' for r in recips)
+    msg = f'<div class="note">{E(note)}</div>' if note else ""
+    return (
+        f'{msg}'
+        '<div class=card><div class=ch><h2>Send a test</h2></div>'
+        '<p style="font-size:12.5px;color:var(--soft);margin:0 0 14px">'
+        'One message, to an address named in <span class=mono>testRecipients</span>. '
+        'It runs every check a real send runs: the domain&rsquo;s records, the '
+        'window, the caps, the cooldown and the opt-out list, and it counts '
+        'against today&rsquo;s allowance.</p>'
+        '<form method=post action=/send-test>'
+        '<div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap;'
+        'margin-bottom:14px">'
+        f'<div><label class=lbl for=f-s>From</label>'
+        f'<select id=f-s name=sender>{sel_s}</select></div>'
+        f'<div><label class=lbl for=f-r>To</label>'
+        f'<select id=f-r name=to>{sel_r}</select></div>'
+        '<button class="btn pri" type=submit>Send one</button></div></form></div>'
+        '<div class=card><div class=ch><h2>Queue</h2></div>' +
+        todo("not built", "Nothing is scheduled",
+             "The Mon-to-Thu scheduler and the spread-out pacing are designed "
+             "but not written. Every send today is one you press.") +
+        '</div>')
+
+
+def lists_view(results: str = "", note: str = "") -> str:
+    msg = f'<div class="note">{E(note)}</div>' if note else ""
+    return (
+        f'{msg}'
+        '<div class=card><div class=ch><h2>Check a list</h2></div>'
+        '<p style="font-size:12.5px;color:var(--soft);margin:0 0 14px">'
+        'Upload a CSV. It finds the email column, tidies the addresses, and '
+        'asks DNS which domains can actually receive mail. '
+        '<b>Nothing is saved and nothing is sent.</b></p>'
+        '<form method=post action=/upload enctype="multipart/form-data">'
+        '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'
+        '<input type=file name=file accept=".csv,text/csv,text/plain" required>'
+        '<button class="btn pri" type=submit>Check it</button></div></form></div>'
+        f'{results}'
+        '<div class=card><div class=ch><h2>Saved lists</h2></div>' +
+        todo("not built", "A checked list is thrown away",
+             "Keeping a list, sending through it over days and picking up where "
+             "it stopped needs its own tables in the ledger. That is the next "
+             "substantial piece.") + '</div>')
+
+
+def messages_view(ids: dict) -> str:
+    return ('<div class=card><div class=ch><h2>Messages</h2></div>' +
+            todo("not built", "The test message is hardcoded",
+                 "One file per message in sender/messages/, each domain "
+                 "pointing at its own, with {{fields}} from the CSV and a "
+                 "follow-up five working days later. Designed, not written.") +
+            '</div>')
+
+
+def inbox_view() -> str:
+    return ('<div class=card><div class=ch><h2>Inbox</h2></div>' +
+            todo("not built", "Nobody is reading the bounces",
+                 "Replies, hard and soft bounces, complaints and opt-outs all "
+                 "arrive in the sending mailbox and nothing reads them. Until "
+                 "an IMAP reader exists, a bad list cannot stop itself, and "
+                 "every delivery figure on this dashboard is missing.") +
+            '<div class="note bad" style="margin-top:14px">This is the single '
+            'biggest gap. A few per cent of hard bounces will burn a sending '
+            'domain, and right now that would happen silently.</div></div>')
+
+
+def activity_view(ledger) -> str:
+    rows = ledger.recent(40)
+    if not rows:
+        return ('<div class=card><div class=ch><h2>Activity</h2></div>' +
+                todo("empty", "The ledger is empty",
+                     "Every send, and every refusal, is written here and never "
+                     "deleted.") + '</div>')
+    body = ""
+    for r in rows:
+        cls = {"sent": "p-ok", "failed": "p-no"}.get(r["status"], "p-hm")
+        body += (f'<tr><td class=dim>{E(r["at"][:19].replace("T"," "))}</td>'
+                 f'<td class=mono>{E(r["recipient"])}</td>'
+                 f'<td class=dim>{E(r["sender"])}</td>'
+                 f'<td><span class="pill {cls}">{E(r["status"])}</span></td>'
+                 f'<td class=dim>{E((r["error"] or r["message_id"])[:70])}</td></tr>')
+    return (f'<div class=card><div class=ch><h2>Everything that happened</h2>'
+            f'<span class=scopetag style="margin-left:auto">{len(rows)} newest</span>'
+            f'</div><div class=tbl><table><thead><tr><th>When (UTC)</th><th>To</th>'
+            f'<th>From</th><th>Result</th><th>Detail</th></tr></thead>'
+            f'<tbody>{body}</tbody></table></div></div>')
+
+
+def settings_view(ledger, ids: dict, gate, smtp: dict) -> str:
+    rows = ""
+    for name, who in sorted(ids.items()):
+        try:
+            c = gate.check(who.domain)
+            cells = "".join(
+                f'<td><span class="pill {"p-ok" if v else "p-no"}">'
+                f'{"ok" if v else "missing"}</span></td>'
+                for v in (c.mx, c.spf, c.dkim, c.dmarc))
+            state = ('<span class="pill p-ok">ready</span>' if c.ready
+                     else '<span class="pill p-no">cannot send</span>')
+        except Exception as exc:                               # noqa: BLE001
+            cells = '<td colspan=4 class=dim>' + E(str(exc)[:60]) + '</td>'
+            state = '<span class="pill p-hm">unknown</span>'
+        rows += (f'<tr><td class=mono>{E(who.domain)}</td>'
+                 f'<td class="mono dim">{E(who.address)}</td>{cells}'
+                 f'<td>{state}</td></tr>')
+    cfg = ledger.cfg
+    days = {1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun"}
+    daypills = "".join(
+        f'<span class="pill {"p-ac" if d in cfg["sendDays"] else "p-id"}">'
+        f'{days[d]}</span> ' for d in range(1, 8))
+    return (
+        '<div class=card><div class=ch><h2>Domains</h2></div>'
+        '<div class=tbl><table><thead><tr><th>Domain</th><th>From</th><th>MX</th>'
+        '<th>SPF</th><th>DKIM</th><th>DMARC</th><th>State</th></tr></thead>'
+        f'<tbody>{rows}</tbody></table></div>'
+        '<div class="note" style="margin-top:13px">Adding, retiring or deleting '
+        'a domain is an edit to <span class=mono>sender.json</span> and a push. '
+        'Doing it from this screen is not built.</div></div>'
+
+        '<div class=grid2>'
+        '<div class=card><div class=ch><h2>Limits</h2></div><div class=ringkeys '
+        'style="grid-template-columns:1fr;gap:8px">'
+        f'<div>Across every domain, a day<b>{cfg["globalDailyCap"]}</b></div>'
+        f'<div>Provider ceiling<b>{cfg["providerDailyLimit"]}</b></div>'
+        f'<div>Same address again, not before<b>{cfg["cooldownDays"]} days</b></div>'
+        f'<div>Mode<b>{E(cfg["mode"])}</b></div>'
+        f'<div>Reachable addresses<b>{len(cfg["testRecipients"])}</b></div>'
+        '</div>'
+        '<div class="note warn" style="margin-top:13px">Warm-up and the automatic '
+        'pause at 5% bounces are not built. Nothing raises or lowers a cap on '
+        'its own.</div></div>'
+
+        '<div class=card><div class=ch><h2>Schedule</h2></div>'
+        f'<div class=ringkeys style="grid-template-columns:1fr;gap:8px">'
+        f'<div>Timezone<b>{E(cfg["timezone"])}</b></div>'
+        f'<div>Window<b>{E(cfg["windowStart"])}&ndash;{E(cfg["windowEnd"])}</b></div>'
+        f'<div>SMTP<b class=mono>{E(smtp.get("host",""))}:'
+        f'{smtp.get("port","")}</b></div></div>'
+        f'<div style="margin-top:12px">{daypills}</div>'
+        '<div class="note" style="margin-top:13px">Spreading sends across the '
+        'window, 12 minutes apart, arrives with the scheduler.</div></div></div>')
+
+
+# ── the document ─────────────────────────────────────────────────────
+
+def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
+         gate, smtp: dict, now: datetime, active: str = "dash",
+         send_note: str = "", list_note: str = "", results: str = "") -> str:
+    if ledger is None:
+        body = (f'<div class=card><div class=ch><h2>{E(headline)}</h2></div>'
+                f'<div class="note bad">{E(detail)}</div></div>')
+        views = f'<section class="view on" id=dash>{body}</section>'
+        side = '<aside class=side></aside>'
+    else:
+        alert = ""
+        if not ok:
+            alert = (f'<div class="note bad"><b>{E(headline)}</b> {E(detail)}</div>')
+        views = (
+            f'<section class="view{" on" if active=="dash" else ""}" id=dash>'
+            f'{alert}{dashboard(ledger, ids, gate, now)}</section>'
+            f'<section class="view{" on" if active=="send" else ""}" id=send>'
+            f'{send_view(ledger, ids, send_note)}</section>'
+            f'<section class="view{" on" if active=="lists" else ""}" id=lists>'
+            f'{lists_view(results, list_note)}</section>'
+            f'<section class="view" id=messages>{messages_view(ids)}</section>'
+            f'<section class="view" id=inbox>{inbox_view()}</section>'
+            f'<section class="view{" on" if active=="activity" else ""}" id=activity>'
+            f'{activity_view(ledger)}</section>'
+            f'<section class="view" id=settings>'
+            f'{settings_view(ledger, ids, gate, smtp)}</section>')
+        side = sidebar(ledger, ids, gate, now, active)
+
+    # Built without backslashes inside the f-string: that is a syntax error
+    # on Python before 3.12, and this file has to parse wherever it is read.
+    CUR = ' aria-current="page"'
+    topnav = "".join(
+        "<button" + (CUR if k == active else "")
+        + " onclick=\"go('" + k + "')\">" + E(label) + "</button>"
+        for k, label in [("dash", "Dashboard"), ("send", "Send"),
+                         ("inbox", "Inbox"), ("settings", "Settings")])
+
+    return f"""<!DOCTYPE html>
+<html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<meta name=robots content="noindex, nofollow">
+<title>{E(title)}</title>
+<link rel=preconnect href="https://fonts.googleapis.com">
+<link rel=preconnect href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel=stylesheet>
+<style>{CSS}</style></head><body>
+<div class=top>
+  <div class=logo><span class=mk>SND</span><b>Sender</b></div>
+  <nav class=topnav>{topnav}</nav>
+  <div class=grow></div>
+  <div class=me><span class=av>UJ</span><b>UJ</b></div>
+</div>
+<div class=ribbon>Live. Sends only to the addresses in testRecipients.</div>
+<div class=frame>{side}<div class=panel>{views}</div></div>
+<script>
+function go(id){{
+  document.querySelectorAll('.topnav button,.navitem[aria-current]')
+    .forEach(function(b){{b.removeAttribute('aria-current')}});
+  document.querySelectorAll('.topnav button,.navitem').forEach(function(b){{
+    var o=b.getAttribute('onclick')||'';
+    if(o.indexOf("go('"+id+"')")>=0) b.setAttribute('aria-current','page');}});
+  document.querySelectorAll('.view').forEach(function(v){{v.classList.remove('on')}});
+  var el=document.getElementById(id); if(el) el.classList.add('on');
+  window.scrollTo({{top:0,behavior:'smooth'}});
+}}
+/* The switcher hides anything belonging to another domain, and the Send
+   form is disabled until one is chosen, so a message can never leave
+   without you having said which domain it leaves from. */
+function scope(btn,name){{
+  document.querySelectorAll('.domrow').forEach(function(b){{
+    b.setAttribute('aria-pressed','false')}});
+  btn.setAttribute('aria-pressed','true');
+  var tag=document.getElementById('scopename');
+  if(tag) tag.textContent = name || 'All domains';
+  document.querySelectorAll('[data-domain]').forEach(function(el){{
+    el.style.display=(!name||el.dataset.domain===name)?'':'none';}});
+}}
+</script></body></html>"""

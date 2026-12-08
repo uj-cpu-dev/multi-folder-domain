@@ -20,7 +20,7 @@ WORKDIR /app
 # so the no-build-tools promise above still holds.
 RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3" "tzdata"
 
-COPY listcheck.py app.py sendbudget.py preflight.py senderconfig.py mailer.py ./
+COPY listcheck.py app.py sendbudget.py preflight.py senderconfig.py mailer.py ui.py ./
 
 # The sending rules. Every number that decides who gets email and
 # when, so a change to them is a commit rather than an edit on the box.
