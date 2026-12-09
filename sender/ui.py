@@ -44,10 +44,15 @@ CSS = """
   --track:#e4e1d8;
   --fill-send:#e2f3f7; --fill-reply:#eee9fb; --fill-warm:#fbeedf;
   --fill-blue:#e6edfd; --fill-green:#e3f3ea;
+  --sc-a-bg:#e2f3f7; --sc-a-bd:rgba(13,139,163,.20);
+  --sc-b-bg:#eee9fb; --sc-b-bd:rgba(104,69,192,.18);
+  --sc-c-bg:#fbeedf; --sc-c-bd:rgba(176,99,24,.20);
+  --sc-d-bg:#e6edfd; --sc-d-bd:rgba(37,99,235,.18);
+  --chip-bg:#ffffff;
   --grad:linear-gradient(140deg,#0d8ba3,#6845c0);
   --on-grad:#ffffff;
-  --rail-bg:#12131a; --rail-card:#1a1b24; --rail-card-2:#262732;
-  --rail-line:rgba(255,255,255,.08); --rail-ink:#f1f2f6; --rail-soft:#9093a5;
+  --rail-card:#ffffff; --rail-card-2:#f2f1ec; --rail-line:#e5e3dc;
+  --rail-ink:#16161c; --rail-soft:#5e6070; --rail-active:#e2f3f7;
   --display:"Figtree",ui-sans-serif,-apple-system,system-ui,sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
   color-scheme:light;
@@ -68,9 +73,21 @@ CSS = """
   --fill-send:rgba(34,211,238,.10); --fill-reply:rgba(139,92,246,.13);
   --fill-warm:rgba(251,146,60,.10); --fill-blue:rgba(59,130,246,.13);
   --fill-green:rgba(52,211,153,.10);
+  /* A 10% wash over near-black is not a colour. These carry a gradient and
+     a matching edge so each card reads as its own thing in the dark too. */
+  --sc-a-bg:linear-gradient(150deg,rgba(34,211,238,.20),rgba(34,211,238,.05));
+  --sc-a-bd:rgba(34,211,238,.30);
+  --sc-b-bg:linear-gradient(150deg,rgba(139,92,246,.24),rgba(139,92,246,.06));
+  --sc-b-bd:rgba(139,92,246,.32);
+  --sc-c-bg:linear-gradient(150deg,rgba(251,146,60,.20),rgba(251,146,60,.05));
+  --sc-c-bd:rgba(251,146,60,.30);
+  --sc-d-bg:linear-gradient(150deg,rgba(59,130,246,.22),rgba(59,130,246,.05));
+  --sc-d-bd:rgba(59,130,246,.30);
+  --chip-bg:rgba(255,255,255,.07);
+  --rail-card:#15161e; --rail-card-2:#1f202a; --rail-line:rgba(255,255,255,.08);
+  --rail-ink:#f1f2f6; --rail-soft:#9093a5; --rail-active:#1f202a;
   --grad:linear-gradient(140deg,#22d3ee,#8b5cf6);
   --on-grad:#06111a;
-  --rail-bg:#0e0f15; --rail-card:#15161e; --rail-card-2:#1f202a;
   color-scheme:dark;
 }}
 :root[data-theme="dark"]{
@@ -89,9 +106,21 @@ CSS = """
   --fill-send:rgba(34,211,238,.10); --fill-reply:rgba(139,92,246,.13);
   --fill-warm:rgba(251,146,60,.10); --fill-blue:rgba(59,130,246,.13);
   --fill-green:rgba(52,211,153,.10);
+  /* A 10% wash over near-black is not a colour. These carry a gradient and
+     a matching edge so each card reads as its own thing in the dark too. */
+  --sc-a-bg:linear-gradient(150deg,rgba(34,211,238,.20),rgba(34,211,238,.05));
+  --sc-a-bd:rgba(34,211,238,.30);
+  --sc-b-bg:linear-gradient(150deg,rgba(139,92,246,.24),rgba(139,92,246,.06));
+  --sc-b-bd:rgba(139,92,246,.32);
+  --sc-c-bg:linear-gradient(150deg,rgba(251,146,60,.20),rgba(251,146,60,.05));
+  --sc-c-bd:rgba(251,146,60,.30);
+  --sc-d-bg:linear-gradient(150deg,rgba(59,130,246,.22),rgba(59,130,246,.05));
+  --sc-d-bd:rgba(59,130,246,.30);
+  --chip-bg:rgba(255,255,255,.07);
+  --rail-card:#15161e; --rail-card-2:#1f202a; --rail-line:rgba(255,255,255,.08);
+  --rail-ink:#f1f2f6; --rail-soft:#9093a5; --rail-active:#1f202a;
   --grad:linear-gradient(140deg,#22d3ee,#8b5cf6);
   --on-grad:#06111a;
-  --rail-bg:#0e0f15; --rail-card:#15161e; --rail-card-2:#1f202a;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -154,7 +183,7 @@ a{color:var(--c-send)}
   border:0;padding:9px 10px;border-radius:11px;cursor:pointer;color:var(--rail-soft);
   font-size:13.5px;text-align:left}
 .navitem:hover{background:var(--rail-card-2);color:var(--rail-ink)}
-.navitem[aria-current="page"]{background:var(--rail-card-2);color:var(--rail-ink);
+.navitem[aria-current="page"]{background:var(--rail-active);color:var(--rail-ink);
   font-weight:600}
 .navitem[aria-current="page"] .ico{border-color:transparent;background:var(--grad)}
 .navitem[aria-current="page"] .ico svg{stroke:var(--on-grad)}
@@ -197,7 +226,7 @@ a{color:var(--c-send)}
 @media(max-width:1080px){.cards{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:480px){.cards{grid-template-columns:1fr}}
 .sc{border-radius:16px;padding:15px 16px;border:1px solid var(--line)}
-.sc .ic2{width:28px;height:28px;border-radius:9px;background:var(--card);
+.sc .ic2{width:28px;height:28px;border-radius:9px;background:var(--chip-bg);
   display:grid;place-items:center;margin-bottom:10px}
 .sc .ic2 svg{width:14px;height:14px;fill:none;stroke-width:1.9;
   stroke-linecap:round;stroke-linejoin:round}
@@ -205,10 +234,14 @@ a{color:var(--c-send)}
 .sc .vl{font-size:25px;font-weight:700;letter-spacing:-.025em;line-height:1.2;
   font-variant-numeric:tabular-nums}
 .sc .sb{font-size:11px;color:var(--faint);margin-top:1px}
-.sc-a{background:var(--fill-send)} .sc-a .ic2 svg{stroke:var(--c-send)}
-.sc-b{background:var(--fill-reply)} .sc-b .ic2 svg{stroke:var(--c-reply)}
-.sc-c{background:var(--fill-warm)} .sc-c .ic2 svg{stroke:var(--c-warm)}
-.sc-d{background:var(--fill-blue)} .sc-d .ic2 svg{stroke:var(--c-blue)}
+.sc-a{background:var(--sc-a-bg);border-color:var(--sc-a-bd)}
+.sc-a .ic2 svg{stroke:var(--c-send)}
+.sc-b{background:var(--sc-b-bg);border-color:var(--sc-b-bd)}
+.sc-b .ic2 svg{stroke:var(--c-reply)}
+.sc-c{background:var(--sc-c-bg);border-color:var(--sc-c-bd)}
+.sc-c .ic2 svg{stroke:var(--c-warm)}
+.sc-d{background:var(--sc-d-bg);border-color:var(--sc-d-bd)}
+.sc-d .ic2 svg{stroke:var(--c-blue)}
 .mini.tint-a{background:var(--fill-send)} .mini.tint-b{background:var(--fill-reply)}
 .mini.tint-c{background:var(--fill-green)} .mini.tint-d{background:var(--fill-blue)}
 
