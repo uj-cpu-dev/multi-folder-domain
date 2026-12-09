@@ -39,6 +39,11 @@ CSS = """
   --tint-hm:rgba(134,98,15,.13); --tint-ac:rgba(104,69,192,.10);
   --tint-note:rgba(13,139,163,.08);
   --todo-bg:rgba(0,0,0,.014);
+  /* A ring or meter track has to be visible against the card it sits on.
+     --card-2 is a surface colour and is far too close to white here. */
+  --track:#e4e1d8;
+  --fill-send:#e2f3f7; --fill-reply:#eee9fb; --fill-warm:#fbeedf;
+  --fill-blue:#e6edfd; --fill-green:#e3f3ea;
   --grad:linear-gradient(140deg,#0d8ba3,#6845c0);
   --on-grad:#ffffff;
   --rail-bg:#12131a; --rail-card:#1a1b24; --rail-card-2:#262732;
@@ -59,6 +64,10 @@ CSS = """
   --tint-hm:rgba(251,191,36,.14); --tint-ac:rgba(139,92,246,.16);
   --tint-note:rgba(34,211,238,.07);
   --todo-bg:rgba(255,255,255,.012);
+  --track:#23242e;
+  --fill-send:rgba(34,211,238,.10); --fill-reply:rgba(139,92,246,.13);
+  --fill-warm:rgba(251,146,60,.10); --fill-blue:rgba(59,130,246,.13);
+  --fill-green:rgba(52,211,153,.10);
   --grad:linear-gradient(140deg,#22d3ee,#8b5cf6);
   --on-grad:#06111a;
   --rail-bg:#0e0f15; --rail-card:#15161e; --rail-card-2:#1f202a;
@@ -76,6 +85,10 @@ CSS = """
   --tint-hm:rgba(251,191,36,.14); --tint-ac:rgba(139,92,246,.16);
   --tint-note:rgba(34,211,238,.07);
   --todo-bg:rgba(255,255,255,.012);
+  --track:#23242e;
+  --fill-send:rgba(34,211,238,.10); --fill-reply:rgba(139,92,246,.13);
+  --fill-warm:rgba(251,146,60,.10); --fill-blue:rgba(59,130,246,.13);
+  --fill-green:rgba(52,211,153,.10);
   --grad:linear-gradient(140deg,#22d3ee,#8b5cf6);
   --on-grad:#06111a;
   --rail-bg:#0e0f15; --rail-card:#15161e; --rail-card-2:#1f202a;
@@ -178,13 +191,34 @@ a{color:var(--c-send)}
   .grid4{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:560px){.grid4{grid-template-columns:1fr}}
 
+/* Each measure carries its own soft tint, so colour is spread across the
+   page rather than pooling in the one chart. */
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+@media(max-width:1080px){.cards{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:480px){.cards{grid-template-columns:1fr}}
+.sc{border-radius:16px;padding:15px 16px;border:1px solid var(--line)}
+.sc .ic2{width:28px;height:28px;border-radius:9px;background:var(--card);
+  display:grid;place-items:center;margin-bottom:10px}
+.sc .ic2 svg{width:14px;height:14px;fill:none;stroke-width:1.9;
+  stroke-linecap:round;stroke-linejoin:round}
+.sc .lb{font-size:11.5px;color:var(--soft)}
+.sc .vl{font-size:25px;font-weight:700;letter-spacing:-.025em;line-height:1.2;
+  font-variant-numeric:tabular-nums}
+.sc .sb{font-size:11px;color:var(--faint);margin-top:1px}
+.sc-a{background:var(--fill-send)} .sc-a .ic2 svg{stroke:var(--c-send)}
+.sc-b{background:var(--fill-reply)} .sc-b .ic2 svg{stroke:var(--c-reply)}
+.sc-c{background:var(--fill-warm)} .sc-c .ic2 svg{stroke:var(--c-warm)}
+.sc-d{background:var(--fill-blue)} .sc-d .ic2 svg{stroke:var(--c-blue)}
+.mini.tint-a{background:var(--fill-send)} .mini.tint-b{background:var(--fill-reply)}
+.mini.tint-c{background:var(--fill-green)} .mini.tint-d{background:var(--fill-blue)}
+
 .strip{display:grid;grid-template-columns:repeat(4,1fr);gap:22px}
 @media(max-width:860px){.strip{grid-template-columns:repeat(2,1fr);gap:16px}}
 @media(max-width:420px){.strip{grid-template-columns:1fr}}
 .stat .lab{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--soft)}
 .stat .val{margin-left:auto;font-size:15px;font-weight:700;color:var(--ink);
   font-variant-numeric:tabular-nums}
-.meter{height:4px;border-radius:3px;background:var(--card-2);margin-top:9px;
+.meter{height:4px;border-radius:3px;background:var(--track);margin-top:9px;
   overflow:hidden}
 .meter i{display:block;height:100%;border-radius:3px}
 
@@ -317,14 +351,14 @@ def _ring(pct: float, colour: str, size: int = 92, w: int = 7) -> str:
                f'transform="rotate(-90 {size/2} {size/2})"/>')
     return (f'<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
             f'<circle cx="{size/2}" cy="{size/2}" r="{r:.1f}" fill="none" '
-            f'stroke="var(--card-2)" stroke-width="{w}"/>{arc}</svg>')
+            f'stroke="var(--track)" stroke-width="{w}"/>{arc}</svg>')
 
 
 def _mini(title: str, pct_label: str, pct: float, colour: str, big: str,
-          foot: str = "") -> str:
+          foot: str = "", tint: str = "") -> str:
     """A ring only where a fraction means something. The foot line says what
     the ring is a fraction OF, which is the part a bare percentage hides."""
-    return (f'<div class=mini><div class=t>{E(title)}</div>'
+    return (f'<div class="mini {tint}"><div class=t>{E(title)}</div>'
             f'<div class=pc style="color:{colour}">{E(pct_label)}</div>'
             f'<div class=arcwrap>{_ring(pct, colour)}</div>'
             f'<div class=big>{E(big)}</div>'
@@ -353,7 +387,7 @@ def chart(history: list[dict[str, Any]], send_days: list[int]) -> str:
         cx = L + i * w + w / 2
         sending_day = h["weekday"] in send_days
         if not h["sent"] and not h["failed"]:
-            col = "var(--card-2)" if sending_day else "rgba(255,255,255,.03)"
+            col = "var(--track)" if sending_day else "transparent"
             out.append(f'<rect x="{cx-bw:.1f}" y="{B-4}" width="{bw*2:.1f}" '
                        f'height="4" rx="1.5" fill="{col}"><title>{E(h["day"])}'
                        f' — nothing sent</title></rect>')
@@ -458,19 +492,26 @@ def dashboard(ledger, ids: dict, gate, now: datetime) -> str:
     else:
         win_pct, win_label = 0.0, "shut"
 
-    strip = ""
-    for label, val, col, frac in [
-        ("Sent today", used, "var(--c-send)", pct),
-        ("Left today", t["remaining"], "var(--c-reply)",
-         0 if allow <= 0 else t["remaining"] / allow),
-        ("Provider ceiling", t["providerDailyLimit"], "var(--c-warm)", 1.0),
-        ("Opted out", t["suppressed"], "var(--c-blue)", min(1.0, t["suppressed"] / 50)),
+    PATHS = {
+        "up": '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>',
+        "left": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+        "cap": '<path d="M4 7h16"/><path d="M12 11v8"/><path d="m8 15 4-4 4 4"/>',
+        "out": '<path d="M18 6 6 18M6 6l12 12"/>',
+    }
+    cards = ""
+    for cls, icon, label, val, sub in [
+        ("sc-a", "up", "Sent today", used, f"of {allow} allowed"),
+        ("sc-b", "left", "Left today", t["remaining"],
+         "resets at midnight " + E(ledger.cfg["timezone"])),
+        ("sc-c", "cap", "Provider ceiling", t["providerDailyLimit"],
+         "a day, across every mailbox"),
+        ("sc-d", "out", "Opted out", t["suppressed"],
+         "never mailed again"),
     ]:
-        strip += (f'<div class=stat><div class=lab>'
-                  f'<span style="color:{col}">&#9679;</span>{E(label)}'
-                  f'<span class=val>{val}</span></div>'
-                  f'<div class=meter><i style="width:{frac*100:.0f}%;'
-                  f'background:{col}"></i></div></div>')
+        cards += (f'<div class="sc {cls}"><div class=ic2>'
+                  f'<svg viewBox="0 0 24 24">{PATHS[icon]}</svg></div>'
+                  f'<div class=lb>{E(label)}</div><div class=vl>{val}</div>'
+                  f'<div class=sb>{sub}</div></div>')
 
     drows = ""
     for name in sorted(ledger.cfg["_caps"]):
@@ -524,10 +565,10 @@ def dashboard(ledger, ids: dict, gate, now: datetime) -> str:
 
     return (
         clamp +
-        f'<div class=card><div class=ch><h2>Today</h2>'
+        f'<div class=ch style="margin-bottom:10px"><h2>Today</h2>'
         f'<span class=scopetag id=scopetag><span class="st off"></span>'
         f'<span id=scopename>All domains</span></span></div>'
-        f'<div class=strip>{strip}</div></div>'
+        f'<div class=cards>{cards}</div>'
 
         '<div class=grid2>'
         f'<div class=card><div class=ch><h2>Sent by day</h2>'
@@ -535,7 +576,7 @@ def dashboard(ledger, ids: dict, gate, now: datetime) -> str:
         f'{chart(ledger.history(now, 30), ledger.cfg["sendDays"])}'
         '<div class=legend><span><i style="background:var(--c-send)"></i>sent</span>'
         '<span><i style="background:var(--c-bounce)"></i>failed</span>'
-        '<span><i style="background:var(--card-2)"></i>a sending day with nothing on it</span>'
+        '<span><i style="background:var(--track)"></i>a sending day with nothing on it</span>'
         '</div>'
         '<div class="note" style="margin-top:12px">Delivery and bounce rates are '
         'not in here yet &mdash; the ledger records what the provider accepted, '
@@ -556,9 +597,9 @@ def dashboard(ledger, ids: dict, gate, now: datetime) -> str:
 
         '<div class=grid4 style="margin-bottom:14px">'
         + _mini("Today's cap", f"{pct*100:.0f}%", pct, "var(--c-send)",
-                f"{used} / {allow}", "resets at midnight")
+                f"{used} / {allow}", "resets at midnight", "tint-a")
         + _mini("Window", f"{win_pct*100:.0f}%", win_pct, "var(--c-reply)",
-                win_label, E(ledger.window_text()))
+                win_label, E(ledger.window_text()), "tint-b")
         + f'<div class=mini><div class=t>Deliverability</div>'
           f'<div class=pc style="color:var(--faint)">&mdash;</div>'
           f'<div class=arcwrap>{_ring(0, "var(--card-2)")}</div>'
