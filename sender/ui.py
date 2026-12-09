@@ -25,15 +25,60 @@ from typing import Any
 E = html.escape
 
 CSS = """
+/* Two themes. The rail stays dark in both, so the application keeps one
+   face while the work area follows the light you are reading in. */
 :root{
+  --bg:#f7f6f3; --glow-a:#ece9fb; --glow-b:#e3f2f0;
+  --card:#ffffff; --card-2:#f2f1ec; --line:#e5e3dc;
+  --ink:#16161c; --soft:#5e6070; --faint:#8d8e9c;
+  --top-bg:rgba(247,246,243,.84);
+  --c-send:#0d8ba3; --c-reply:#6845c0; --c-bounce:#c42f49;
+  --c-warm:#b06318; --c-blue:#2563eb; --c-pink:#bd2676; --c-green:#15825c;
+  --good:#15825c; --warn:#86620f; --bad:#c42f49;
+  --tint-ok:rgba(21,130,92,.11); --tint-no:rgba(196,47,73,.10);
+  --tint-hm:rgba(134,98,15,.13); --tint-ac:rgba(104,69,192,.10);
+  --tint-note:rgba(13,139,163,.08);
+  --todo-bg:rgba(0,0,0,.014);
+  --grad:linear-gradient(140deg,#0d8ba3,#6845c0);
+  --on-grad:#ffffff;
+  --rail-bg:#12131a; --rail-card:#1a1b24; --rail-card-2:#262732;
+  --rail-line:rgba(255,255,255,.08); --rail-ink:#f1f2f6; --rail-soft:#9093a5;
+  --display:"Figtree",ui-sans-serif,-apple-system,system-ui,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#09090e; --glow-a:#1b1140; --glow-b:#07211f;
   --card:#111118; --card-2:#16161f; --line:rgba(255,255,255,.075);
   --ink:#f3f4f8; --soft:#8d90a3; --faint:#5f6276;
+  --top-bg:rgba(9,9,14,.78);
   --c-send:#22d3ee; --c-reply:#8b5cf6; --c-bounce:#f43f5e;
   --c-warm:#fb923c; --c-blue:#3b82f6; --c-pink:#ec4899; --c-green:#34d399;
   --good:#34d399; --warn:#fbbf24; --bad:#f43f5e;
-  --display:"Figtree",ui-sans-serif,-apple-system,system-ui,sans-serif;
-  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  --tint-ok:rgba(52,211,153,.14); --tint-no:rgba(244,63,94,.14);
+  --tint-hm:rgba(251,191,36,.14); --tint-ac:rgba(139,92,246,.16);
+  --tint-note:rgba(34,211,238,.07);
+  --todo-bg:rgba(255,255,255,.012);
+  --grad:linear-gradient(140deg,#22d3ee,#8b5cf6);
+  --on-grad:#06111a;
+  --rail-bg:#0e0f15; --rail-card:#15161e; --rail-card-2:#1f202a;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#09090e; --glow-a:#1b1140; --glow-b:#07211f;
+  --card:#111118; --card-2:#16161f; --line:rgba(255,255,255,.075);
+  --ink:#f3f4f8; --soft:#8d90a3; --faint:#5f6276;
+  --top-bg:rgba(9,9,14,.78);
+  --c-send:#22d3ee; --c-reply:#8b5cf6; --c-bounce:#f43f5e;
+  --c-warm:#fb923c; --c-blue:#3b82f6; --c-pink:#ec4899; --c-green:#34d399;
+  --good:#34d399; --warn:#fbbf24; --bad:#f43f5e;
+  --tint-ok:rgba(52,211,153,.14); --tint-no:rgba(244,63,94,.14);
+  --tint-hm:rgba(251,191,36,.14); --tint-ac:rgba(139,92,246,.16);
+  --tint-note:rgba(34,211,238,.07);
+  --todo-bg:rgba(255,255,255,.012);
+  --grad:linear-gradient(140deg,#22d3ee,#8b5cf6);
+  --on-grad:#06111a;
+  --rail-bg:#0e0f15; --rail-card:#15161e; --rail-card-2:#1f202a;
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -53,11 +98,10 @@ a{color:var(--c-send)}
 
 .top{display:flex;align-items:center;gap:16px;padding:12px 20px;
   border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20;
-  background:rgba(9,9,14,.78);backdrop-filter:blur(14px);flex-wrap:wrap}
+  background:var(--top-bg);backdrop-filter:blur(14px);flex-wrap:wrap}
 .logo{display:flex;align-items:center;gap:10px;flex:none}
 .logo .mk{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;
-  font-weight:800;font-size:12px;color:#06111a;
-  background:linear-gradient(140deg,var(--c-send),var(--c-reply))}
+  font-weight:800;font-size:12px;color:var(--on-grad);background:var(--grad)}
 .logo b{font-size:15.5px;font-weight:700;letter-spacing:-.02em}
 .topnav{display:flex;gap:4px;flex-wrap:wrap}
 .topnav button{background:none;border:0;font-size:13.5px;font-weight:500;
@@ -65,10 +109,21 @@ a{color:var(--c-send)}
 .topnav button:hover{color:var(--ink);background:var(--card)}
 .topnav button[aria-current="page"]{color:var(--c-send);font-weight:600}
 .grow{flex:1}
+.iconbtn{width:34px;height:34px;border-radius:50%;background:var(--card);
+  border:1px solid var(--line);display:grid;place-items:center;cursor:pointer;flex:none}
+.iconbtn svg{width:15px;height:15px;stroke:var(--soft);fill:none;stroke-width:1.9;
+  stroke-linecap:round;stroke-linejoin:round}
+.iconbtn:hover svg{stroke:var(--ink)}
+.t-dark{display:none}
+:root[data-theme="dark"] .t-dark{display:block}
+:root[data-theme="dark"] .t-light{display:none}
+@media(prefers-color-scheme:dark){
+  :root:not([data-theme="light"]) .t-dark{display:block}
+  :root:not([data-theme="light"]) .t-light{display:none}}
 .me{display:flex;align-items:center;gap:9px;background:var(--card);
   border:1px solid var(--line);border-radius:999px;padding:4px 12px 4px 4px}
 .me .av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
-  font-weight:700;font-size:12px;color:#0a0a12;
+  font-weight:700;font-size:12px;color:var(--on-grad);
   background:linear-gradient(140deg,var(--c-warm),var(--c-pink))}
 .me b{font-size:13px;font-weight:600}
 @media(max-width:900px){.me b{display:none}}
@@ -79,36 +134,38 @@ a{color:var(--c-send)}
 @media(max-width:980px){.frame{flex-direction:column;padding:12px 16px 50px}
   .side{width:100%;position:static}}
 
-.navcard{background:var(--card);border:1px solid var(--line);border-radius:16px;
-  padding:8px;margin-bottom:14px}
+/* the rail keeps its own palette in both themes */
+.navcard{background:var(--rail-card);border:1px solid var(--rail-line);
+  border-radius:16px;padding:8px;margin-bottom:14px;color:var(--rail-ink)}
 .navitem{display:flex;align-items:center;gap:11px;width:100%;background:none;
-  border:0;padding:9px 10px;border-radius:11px;cursor:pointer;color:var(--soft);
+  border:0;padding:9px 10px;border-radius:11px;cursor:pointer;color:var(--rail-soft);
   font-size:13.5px;text-align:left}
-.navitem:hover{background:var(--card-2);color:var(--ink)}
-.navitem[aria-current="page"]{background:var(--card-2);color:var(--ink);font-weight:600}
-.navitem[aria-current="page"] .ico{border-color:transparent;
-  background:linear-gradient(140deg,var(--c-send),var(--c-reply))}
-.navitem[aria-current="page"] .ico svg{stroke:#06111a}
-.ico{width:26px;height:26px;border-radius:8px;background:var(--card-2);
-  border:1px solid var(--line);display:grid;place-items:center;flex:none}
-.ico svg{width:14px;height:14px;stroke:var(--soft);fill:none;stroke-width:1.8;
+.navitem:hover{background:var(--rail-card-2);color:var(--rail-ink)}
+.navitem[aria-current="page"]{background:var(--rail-card-2);color:var(--rail-ink);
+  font-weight:600}
+.navitem[aria-current="page"] .ico{border-color:transparent;background:var(--grad)}
+.navitem[aria-current="page"] .ico svg{stroke:var(--on-grad)}
+.ico{width:26px;height:26px;border-radius:8px;background:var(--rail-card-2);
+  border:1px solid var(--rail-line);display:grid;place-items:center;flex:none}
+.ico svg{width:14px;height:14px;stroke:var(--rail-soft);fill:none;stroke-width:1.8;
   stroke-linecap:round;stroke-linejoin:round}
-.cnt{margin-left:auto;font-size:11px;color:var(--faint);
+.cnt{margin-left:auto;font-size:11px;color:var(--rail-soft);
   font-variant-numeric:tabular-nums}
 .domlist{padding:2px 4px 6px}
 .domrow{display:flex;align-items:center;gap:10px;width:100%;background:none;
   border:0;padding:7px 8px;border-radius:10px;cursor:pointer;text-align:left}
-.domrow:hover,.domrow[aria-pressed="true"]{background:var(--card-2)}
-.domrow[aria-pressed="true"] .dnm{color:var(--ink);font-weight:600}
+.domrow:hover,.domrow[aria-pressed="true"]{background:var(--rail-card-2)}
+.domrow[aria-pressed="true"] .dnm{color:var(--rail-ink);font-weight:600}
 .domav{width:26px;height:26px;border-radius:9px;flex:none;display:grid;
   place-items:center;font-size:10px;font-weight:700;color:#0a0a12}
 .dmeta{flex:1;min-width:0}
-.dnm{display:block;font-size:12px;color:var(--soft);font-family:var(--mono);
+.dnm{display:block;font-size:12px;color:var(--rail-soft);font-family:var(--mono);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsub{display:block;font-size:10px;color:var(--faint)}
+.dsub{display:block;font-size:10px;color:var(--rail-soft);opacity:.72}
 .st{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
 .st.ok{background:var(--good)} .st.hm{background:var(--warn)}
 .st.no{background:var(--bad)} .st.off{background:var(--faint)}
+.navcard .st.off{background:var(--rail-soft)}
 
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;
   padding:16px 18px;margin-bottom:14px}
@@ -153,14 +210,14 @@ a{color:var(--c-send)}
 .mini .big{text-align:center;font-size:19px;font-weight:700;letter-spacing:-.02em;
   font-variant-numeric:tabular-nums;margin-top:6px}
 .mini .link{display:block;text-align:center;font-size:11.5px;color:var(--soft);
-  margin-top:7px;padding-bottom:5px;border-bottom:2px solid;width:72px;
+  margin-top:7px;padding-bottom:5px;border-bottom:2px solid;width:84px;
   margin-inline:auto}
 
 .feed{display:flex;flex-direction:column;gap:7px}
 .fitem{display:flex;align-items:center;gap:11px;background:var(--card-2);
   border:1px solid var(--line);border-radius:12px;padding:9px 11px}
 .fico{width:30px;height:30px;border-radius:9px;flex:none;display:grid;
-  place-items:center;font-size:12px;font-weight:700;color:#0a0a12}
+  place-items:center;font-size:12px;font-weight:700;color:#fff}
 .fbody{flex:1;min-width:0}
 .fbody b{display:block;font-size:12.5px;font-weight:600;overflow:hidden;
   text-overflow:ellipsis;white-space:nowrap}
@@ -177,27 +234,26 @@ td.r{text-align:right;font-variant-numeric:tabular-nums}
 td.dim{color:var(--soft)}
 .pill{display:inline-block;font-size:10px;font-weight:600;padding:2px 8px;
   border-radius:999px;white-space:nowrap}
-.p-ok{background:rgba(52,211,153,.14);color:var(--good)}
-.p-no{background:rgba(244,63,94,.14);color:var(--bad)}
-.p-hm{background:rgba(251,191,36,.14);color:var(--warn)}
+.p-ok{background:var(--tint-ok);color:var(--good)}
+.p-no{background:var(--tint-no);color:var(--bad)}
+.p-hm{background:var(--tint-hm);color:var(--warn)}
 .p-id{background:var(--card-2);color:var(--soft)}
-.p-ac{background:rgba(139,92,246,.16);color:var(--c-reply)}
+.p-ac{background:var(--tint-ac);color:var(--c-reply)}
 .btn{font-size:12.5px;font-weight:600;padding:7px 14px;border-radius:10px;
   border:1px solid var(--line);background:var(--card-2);cursor:pointer}
-.btn:hover{border-color:rgba(255,255,255,.18)}
-.btn.pri{background:linear-gradient(140deg,var(--c-send),var(--c-reply));
-  border-color:transparent;color:#06111a}
+.btn:hover{border-color:var(--soft)}
+.btn.pri{background:var(--grad);border-color:transparent;color:var(--on-grad)}
 .btn:disabled{opacity:.4;cursor:not-allowed}
 select,input[type=text],input[type=file]{background:var(--card-2);
   border:1px solid var(--line);border-radius:10px;color:var(--ink);font:inherit;
   font-size:12.5px;padding:7px 10px;max-width:100%}
 label.lbl{display:block;font-size:10px;font-weight:600;color:var(--faint);
   text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px}
-.note{border-left:2px solid var(--c-send);background:rgba(34,211,238,.07);
+.note{border-left:2px solid var(--c-send);background:var(--tint-note);
   padding:10px 13px;border-radius:0 10px 10px 0;font-size:12.3px;margin-bottom:12px}
-.note.bad{border-left-color:var(--bad);background:rgba(244,63,94,.08)}
-.note.warn{border-left-color:var(--warn);background:rgba(251,191,36,.07)}
-.note.good{border-left-color:var(--good);background:rgba(52,211,153,.07)}
+.note.bad{border-left-color:var(--bad);background:var(--tint-no)}
+.note.warn{border-left-color:var(--warn);background:var(--tint-hm)}
+.note.good{border-left-color:var(--good);background:var(--tint-ok)}
 .note:last-child{margin-bottom:0}
 .env{border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .env .hd{background:var(--card-2);padding:10px 13px;font-size:11.5px;
@@ -217,7 +273,7 @@ label.lbl{display:block;font-size:10px;font-weight:600;color:var(--faint);
 /* Not built yet. Deliberately flat and grey: an empty state must not be
    mistakable for a measurement of zero. */
 .todo{border:1px dashed var(--line);border-radius:14px;padding:18px;
-  background:rgba(255,255,255,.012)}
+  background:var(--todo-bg)}
 .todo b{display:block;font-size:13px;color:var(--soft);margin-bottom:3px}
 .todo p{margin:0;font-size:12.3px;color:var(--faint)}
 .todo .tag{display:inline-block;margin-bottom:8px;font-size:9.5px;font-weight:700;
@@ -249,14 +305,19 @@ def todo(tag: str, title: str, needs: str) -> str:
 def _ring(pct: float, colour: str, size: int = 92, w: int = 7) -> str:
     r = size / 2 - w / 2 - 3
     circ = 2 * 3.14159 * r
-    on = max(0.0, min(1.0, pct)) * circ
+    frac = max(0.0, min(1.0, pct))
+    on = frac * circ
+    # A round line-cap still paints a dot at zero length, which reads as a
+    # tiny measurement rather than none. Draw the track alone instead.
+    arc = ""
+    if frac > 0.001:
+        arc = (f'<circle cx="{size/2}" cy="{size/2}" r="{r:.1f}" fill="none" '
+               f'stroke="{colour}" stroke-width="{w}" stroke-linecap="round" '
+               f'stroke-dasharray="{on:.1f} {circ:.1f}" '
+               f'transform="rotate(-90 {size/2} {size/2})"/>')
     return (f'<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
             f'<circle cx="{size/2}" cy="{size/2}" r="{r:.1f}" fill="none" '
-            f'stroke="var(--card-2)" stroke-width="{w}"/>'
-            f'<circle cx="{size/2}" cy="{size/2}" r="{r:.1f}" fill="none" '
-            f'stroke="{colour}" stroke-width="{w}" stroke-linecap="round" '
-            f'stroke-dasharray="{on:.1f} {circ:.1f}" '
-            f'transform="rotate(-90 {size/2} {size/2})"/></svg>')
+            f'stroke="var(--card-2)" stroke-width="{w}"/>{arc}</svg>')
 
 
 def _mini(title: str, pct_label: str, pct: float, colour: str, big: str,
@@ -722,6 +783,13 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
 <meta name=viewport content="width=device-width, initial-scale=1">
 <meta name=robots content="noindex, nofollow">
 <title>{E(title)}</title>
+<script>
+/* Runs before anything is painted. Without this the page renders in the
+   system theme for one frame and then snaps to the saved one. */
+try{{var _t=localStorage.getItem('sender-theme');
+     if(_t==='dark'||_t==='light')document.documentElement.setAttribute('data-theme',_t);}}
+catch(e){{}}
+</script>
 <link rel=preconnect href="https://fonts.googleapis.com">
 <link rel=preconnect href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel=stylesheet>
@@ -730,11 +798,24 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
   <div class=logo><span class=mk>SND</span><b>Sender</b></div>
   <nav class=topnav>{topnav}</nav>
   <div class=grow></div>
+  <button class=iconbtn onclick="toggleTheme()" title="Light or dark"
+    aria-label="Switch between light and dark">
+    <svg class=t-light viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    <svg class=t-dark viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
+  </button>
   <div class=me><span class=av>UJ</span><b>UJ</b></div>
 </div>
 <div class=ribbon>Live. Sends only to the addresses in testRecipients.</div>
 <div class=frame>{side}<div class=panel>{views}</div></div>
 <script>
+function toggleTheme(){{
+  var r=document.documentElement, cur=r.getAttribute('data-theme');
+  if(!cur) cur = window.matchMedia
+    && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark':'light';
+  var next = cur==='dark' ? 'light' : 'dark';
+  r.setAttribute('data-theme',next);
+  try{{localStorage.setItem('sender-theme',next);}}catch(e){{}}
+}}
 function go(id){{
   document.querySelectorAll('.topnav button,.navitem[aria-current]')
     .forEach(function(b){{b.removeAttribute('aria-current')}});
