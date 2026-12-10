@@ -20,11 +20,19 @@ WORKDIR /app
 # so the no-build-tools promise above still holds.
 RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3" "tzdata"
 
-COPY listcheck.py app.py sendbudget.py preflight.py senderconfig.py mailer.py ui.py ./
+COPY app.py ui.py composeui.py auth.py sendbudget.py preflight.py \
+     senderconfig.py \
+     mailer.py messages.py maildoc.py mailscore.py listimport.py \
+     runner.py ./
+# listcheck.py is not copied: nothing imports it since the CSV scan
+# moved to listimport.py. The file stays in the repo for now.
 
 # The sending rules. Every number that decides who gets email and
 # when, so a change to them is a commit rather than an edit on the box.
 COPY sender.json ./
+
+# One file per message, read at startup.
+COPY messages/ ./messages/
 
 # Must match "port" in site.json — deploy.py points Caddy at this.
 EXPOSE 3000

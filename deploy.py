@@ -338,6 +338,26 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
                              "broken"))
             continue
 
+        # Optional. Puts HTTP basic auth in front of the whole site.
+        # The USER NAME lives here; the bcrypt hash never does — it is
+        # the name of an environment variable, resolved at deploy time
+        # from the repository secrets, exactly like secretEnv. A site
+        # that asks for auth and cannot get the hash fails the deploy
+        # rather than going up unprotected.
+        auth_user = str(data.get("basicAuthUser", "")).strip()
+        auth_env = str(data.get("basicAuthHashEnv", "")).strip()
+        if auth_user and not auth_env:
+            problems.append((name, "basicAuthUser is set but "
+                                   "basicAuthHashEnv is not — the password "
+                                   "hash must come from a secret, not from "
+                                   "site.json", "broken"))
+            continue
+        if auth_env and not SECRET_RE.match(auth_env):
+            problems.append((name, f"basicAuthHashEnv '{auth_env}' must be a "
+                                   "variable NAME like SENDER_PASSWORD_HASH, "
+                                   "never the hash itself", "broken"))
+            continue
+
         has_dockerfile = (folder / "Dockerfile").exists()
         if not has_dockerfile and not (folder / "index.html").exists():
             problems.append((name, "no index.html and no Dockerfile — needs one or the other", "broken"))
@@ -353,6 +373,8 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
                 "s3_bucket": bucket,
                 "data_dir": data_dir,
                 "secret_env": secret_env,
+                "auth_user": auth_user,
+                "auth_env": auth_env,
                 "own_dockerfile": has_dockerfile,
             }
         )
@@ -390,7 +412,8 @@ def load_sites() -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
 # 2. Generated config
 # ----------------------------------------------------------------------------
 
-def build_caddyfile(sites: list[dict[str, Any]]) -> str:
+def build_caddyfile(sites: list[dict[str, Any]],
+                    redact: bool = False) -> str:
     globals_: list[str] = []
     if ACME_EMAIL:
         globals_.append(f"\temail {ACME_EMAIL}")
@@ -409,8 +432,31 @@ def build_caddyfile(sites: list[dict[str, Any]]) -> str:
 
     for site in sites:
         hosts = ", ".join([site["domain"], *site["aliases"]])
+        auth: list[str] = []
+        if site.get("auth_user"):
+            value = (known_secrets().get(site["auth_env"], "")
+                     or os.environ.get(site["auth_env"], "")).strip()
+            if not value:
+                raise SystemExit(
+                    f"{site['folder']}: basicAuthHashEnv names "
+                    f"{site['auth_env']}, but that is not set. Generate a "
+                    "hash with:\n"
+                    "  docker run --rm caddy:2-alpine caddy hash-password "
+                    "--plaintext 'your password'\n"
+                    f"then add it as the repository secret "
+                    f"{site['auth_env']}.")
+            if not value.startswith("$2"):
+                raise SystemExit(
+                    f"{site['folder']}: {site['auth_env']} does not look "
+                    "like a bcrypt hash (it should start with $2). Caddy "
+                    "needs the hash, not the password itself.")
+            shown = "REDACTED" if redact else value
+            auth = ["\tbasic_auth {",
+                    f"\t\t{site['auth_user']} {shown}",
+                    "\t}"]
         lines += [
             f"{hosts} {{",
+            *auth,
             f"\treverse_proxy {site['folder']}:{site['port']}",
             "\tencode zstd gzip",
             "\theader {",
@@ -1762,7 +1808,10 @@ def main() -> None:
 
     if args.plan:
         step("Caddyfile that would be written")
-        print(caddyfile)
+        # --plan output lands in CI logs, so the password hash is shown
+        # as REDACTED there. The file written to the server has the
+        # real value.
+        print(build_caddyfile(sites, redact=True))
         step("docker-compose.yml that would be written")
         print(compose)
         step("Plan complete — nothing was changed.")

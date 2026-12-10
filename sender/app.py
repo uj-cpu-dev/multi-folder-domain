@@ -19,12 +19,19 @@ from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from messages import MessageError
+
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-import listcheck
+import listimport
+import maildoc
 import mailer
+import messages as msgfiles
 import preflight
+import auth
+import composeui
+import runner
 import sendbudget
 import senderconfig
 import ui
@@ -39,6 +46,7 @@ _budget = None
 _budget_error = ""
 _budget_lock = threading.Lock()
 _ids = {}
+_msgs = {}
 _smtp = {}
 _gate = None
 _gate_lock = threading.Lock()
@@ -82,13 +90,31 @@ def budget():
                 # Validated at startup, not at send time: a mistyped From
                 # address should fail the deploy, not the first message.
                 _ids.update(senderconfig.identities(cfg))
+                # The message files are no longer what sends — the
+                # armed message is. They are seeds: on first boot each
+                # one becomes a saved draft, so nothing written before
+                # is lost and there is something in the box to edit.
+                # Already-saved drafts are never overwritten, or every
+                # deploy would undo the editing done on the page.
+                _msgs.update(msgfiles.load(
+                    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "messages")))
+                msgfiles.check_senders(_msgs, _ids)
+                for name, template in _msgs.items():
+                    if _budget.draft(name) is None:
+                        _budget.save_draft(
+                            name, template.subject,
+                            "".join(f"<p>{html.escape(line)}</p>"
+                                    for line in template.text.split("\n\n")
+                                    if line.strip()))
                 host, port = senderconfig.smtp_server(cfg)
                 _smtp.update({"host": host, "port": port})
                 if _budget.clamped_from is not None:
                     print(f"globalDailyCap {_budget.clamped_from} is above the "
                           f"provider ceiling; using "
                           f"{_budget.cfg['globalDailyCap']}", flush=True)
-            except (senderconfig.ConfigFileError, sendbudget.ConfigError) as exc:
+            except (senderconfig.ConfigFileError, sendbudget.ConfigError,
+                    msgfiles.MessageError) as exc:
                 _budget_error = str(exc)
             except Exception as exc:                      # noqa: BLE001
                 _budget_error = f"{type(exc).__name__}: {exc}"
@@ -227,15 +253,6 @@ def upload_card(message=""):
             "<button type=submit>Check it</button></form></div>")
 
 
-TEST_MESSAGE = mailer.Message(
-    subject="Test from the sender",
-    text=("This is a test message from the sender application.\n\n"
-          "If you are reading it, the whole path works: the config, the "
-          "daily ledger, the DNS check on the sending domain, and the "
-          "connection to the provider.\n\n"
-          "Nothing else has been sent to anybody."),
-)
-
 
 def send_card(ledger, message=""):
     """One button. Only ever to an address in testRecipients.
@@ -335,6 +352,23 @@ def first_file(content_type, body):
     return None, None
 
 
+def first_field(content_type, body, want):
+    """A plain text field out of the same multipart body."""
+    raw = (b"Content-Type: " + content_type.encode() +
+           b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+    msg = BytesParser(policy=email_policy).parsebytes(raw)
+    if not msg.is_multipart():
+        return ""
+    for part in msg.iter_parts():
+        if part.get_filename():
+            continue
+        disp = part.get("Content-Disposition", "")
+        if f'name="{want}"' in disp:
+            payload = part.get_payload(decode=True) or b""
+            return payload.decode("utf-8", "replace").strip()
+    return ""
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "sender"
@@ -354,9 +388,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0].rstrip("/") or "/"
+        if path == "/login":
+            return self._login_page()
+        if path not in self.PUBLIC and not self._signed_in():
+            return self._login_page()
         ok, headline, detail = check_bucket()
         if path == "/health":
             ledger, why = budget()
+            # Public, because the container healthcheck and deploy.py's
+            # rollback both read it without a cookie. So signed out it
+            # says only whether the box is well — no sender addresses,
+            # no bucket name, no DNS detail for someone scanning.
+            if not self._signed_in():
+                self._send(200 if (ok and not why) else 503,
+                           json.dumps({"ok": ok and not why}),
+                           "application/json")
+                return
             payload = {"ok": ok and not why, "bucket": BUCKET,
                        "headline": headline, "detail": detail,
                        "config": "ok" if ledger is not None else why}
@@ -392,111 +439,372 @@ class Handler(BaseHTTPRequestHandler):
             # same rollback — a container that cannot say how many messages
             # a day it is allowed has no business being the live one.
             ok, headline, detail = False, "Sending rules will not load", why
+        query = urllib.parse.parse_qs(
+            self.path.split("?", 1)[1] if "?" in self.path else "")
+        tab = (query.get("tab") or ["dash"])[0]
+        if tab not in {"dash", "messages", "lists", "inbox", "activity",
+                       "settings"}:
+            tab = "dash"
+        sender = (query.get("sender") or [""])[0]
+        subject = body = list_id = note = ""
+        wanted = (query.get("draft") or [""])[0]
+        if wanted and ledger is not None:
+            found = ledger.draft(wanted)
+            if found is None:
+                note = f"There is no draft called {wanted!r}."
+            else:
+                subject, body = found["subject"], found["html"]
+                note = f"Loaded {wanted!r}."
+            tab = "messages"
+        if ledger is not None:
+            if sender not in _ids:
+                sender = sorted(_ids)[0] if _ids else ""
+            if not wanted:
+                # Show what is armed, if anything, rather than a blank box.
+                live = ledger.armed(sender, datetime.now(timezone.utc)) \
+                    if sender else None
+                if live:
+                    subject, body = live["subject"], live["html"]
+                    list_id = "" if live["list_id"] is None \
+                        else str(live["list_id"])
         self._send(200 if ok else 503, ui.page(
             title="Sender", ok=ok, headline=headline, detail=detail,
             ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
-            now=datetime.now(timezone.utc), active="dash"))
+            msgs=_msgs, now=datetime.now(timezone.utc), active=tab,
+            compose={"sender": sender, "subject": subject, "body": body,
+                     "list_id": list_id, "note": note,
+                     "columns": self._columns(ledger, list_id)}))
 
-    def do_POST(self):
-        if self.path.split("?")[0].rstrip("/") == "/send-test":
-            self._send_test()
-            return
-        if self.path.split("?")[0].rstrip("/") != "/upload":
-            self._send(404, "<!DOCTYPE html><title>Not found</title><p>Not here.</p>")
-            return
-        ok, headline, detail = check_bucket()
+    # ------------------------------------------------------------ login
 
+    # Everything that is not in here needs a session. Listing what is
+    # OPEN, rather than what is closed, means a route added later is
+    # private by mistake rather than public by mistake.
+    PUBLIC = frozenset({"/health", "/login"})
+
+    def _secure(self) -> bool:
+        """Only mark the cookie Secure when the request arrived over
+        TLS, or a local http test can never log in."""
+        proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+        return proto != "http"
+
+    def _ip(self) -> str:
+        return auth.client_ip(self.headers,
+                              self.client_address[0] if self.client_address
+                              else "")
+
+    def _signed_in(self) -> bool:
+        if auth.Credentials.from_env() is None:
+            return False                 # no credentials means nobody
+        ledger, _ = budget()
+        if ledger is None:
+            return False
+        token = auth.token_from_cookies(self.headers.get("Cookie", ""))
+        if not token:
+            return False
+        return ledger.session_live(auth.fingerprint(token),
+                                   int(time.time()))
+
+    def _login_page(self, note="", locked=0):
+        # 200 even when signed out: the container healthcheck wgets "/"
+        # and a redirect or a 401 there would read as an unhealthy
+        # container and roll the release back. 503 is kept for the one
+        # thing it has always meant — the config will not load.
+        _, why = budget()
+        self._send(503 if why else 200,
+                   composeui.login_page(
+                       note, locked,
+                       configured=auth.Credentials.from_env() is not None))
+
+    def _do_login(self):
+        ledger, why = budget()
+        if ledger is None:
+            return self._login_page()
+        cred = auth.Credentials.from_env()
+        if cred is None:
+            return self._login_page()
+
+        ip, now_ts = self._ip(), int(time.time())
+        failures = ledger.recent_failures(ip, now_ts, auth.LOCKOUT_MINUTES)
+        if failures >= auth.MAX_FAILURES:
+            print(f"login locked out {ip}", flush=True)
+            return self._login_page(locked=auth.LOCKOUT_MINUTES * 60)
+
+        form = self._form()
+        good = cred.check(form.get("username", ""), form.get("password", ""))
+        ledger.record_login(ip, good, now_ts)
+        if not good:
+            left = auth.MAX_FAILURES - (failures + 1)
+            print(f"login failed from {ip}, {left} left", flush=True)
+            # One message for both wrong name and wrong password: saying
+            # which was wrong confirms the other was right.
+            return self._login_page(
+                "That did not match." if left > 1 else
+                "That did not match. One more attempt before this "
+                "address is locked out for 15 minutes.")
+
+        token = auth.new_token()
+        ledger.start_session(auth.fingerprint(token), now_ts,
+                             auth.SESSION_HOURS)
+        print(f"login ok from {ip}", flush=True)
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie",
+                         auth.cookie_header(token, secure=self._secure()))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _do_logout(self):
+        ledger, _ = budget()
+        token = auth.token_from_cookies(self.headers.get("Cookie", ""))
+        if ledger is not None and token:
+            ledger.end_session(auth.fingerprint(token))
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie", auth.clear_cookie(self._secure()))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    # ------------------------------------------------------------ forms
+
+    def _form(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0:
-            self._page_with(ok, headline, detail, "No file came through.")
-            return
-        if length > MAX_UPLOAD:
-            self._page_with(ok, headline, detail,
-                            f"That file is {length / 1e6:.1f}MB. The limit here is "
-                            f"{MAX_UPLOAD // 1024 // 1024}MB — split it and try again.")
-            return
+        if length <= 0 or length > 4 * 1024 * 1024:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8", "replace")
+        return {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
 
-        body = self.rfile.read(length)
-        name, data = first_file(self.headers.get("Content-Type", ""), body)
-        if not data:
-            self._page_with(ok, headline, detail, "That did not arrive as a file.")
-            return
+    def _columns(self, ledger, list_id):
+        """What the Insert field menu offers: the chosen list's columns."""
+        lists = ledger.lists() if ledger is not None else []
+        for entry in lists:
+            if str(entry["id"]) == str(list_id):
+                return entry["columns"]
+        return lists[0]["columns"] if lists else ()
 
-        rows, header, col, note = listcheck.read_rows(data)
-        if col is None:
-            self._page_with(ok, headline, detail, note or "No email column in that file.")
-            return
-
-        started = time.time()
-        emails, unusable = listcheck.emails_from(rows, col)
-        domains = sorted({e.split("@", 1)[1] for e in emails})
-        verdicts = listcheck.check_domains(domains, s3() if ok else None, BUCKET)
-        keep, drop, unsure = listcheck.summarise(emails, verdicts)
-        stats = {"rows": len(rows), "addresses": len(emails),
-                 "domains": len(domains), "unusable": unusable}
-        col_name = header[col] if header and col < len(header) else f"column {col + 1}"
-
-        self._send(200, ui.page(
-            title="Sender", ok=ok, headline=headline, detail=detail,
-            ledger=budget()[0], ids=_ids, gate=domain_gate(), smtp=_smtp,
-            now=datetime.now(timezone.utc), active="lists",
-            results=results_card(stats, keep, drop, unsure, header, col_name,
-                                 note, time.time() - started)))
-
-    def _send_test(self):
+    def _render(self, status=200, *, active="messages", sender="",
+                subject="", body="", list_id="", note="",
+                funnel_rows=None, list_note=""):
         ok, headline, detail = check_bucket()
         ledger, why = budget()
         if ledger is None:
             self._send(503, ui.page(
                 title="Sender", ok=False,
                 headline="Sending rules will not load", detail=why,
-                ledger=None, ids={}, gate=None, smtp={},
+                ledger=None, ids={}, gate=None, smtp={}, msgs={},
                 now=datetime.now(timezone.utc)))
             return
-
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length).decode("utf-8", "replace") if length else ""
-        form = urllib.parse.parse_qs(raw)
-        sender = (form.get("sender") or [""])[0]
-        to = (form.get("to") or [""])[0].strip().lower()
-
-        # The recipient must be one the config already named. A posted
-        # address that is not in testRecipients is refused here as well as
-        # inside claim(), because a control that can mail a stranger is a
-        # control somebody will eventually point somewhere else.
-        if to not in ledger.cfg["testRecipients"]:
-            self._send(400, ui.page(
-                title="Sender", ok=ok, headline=headline, detail=detail,
-                ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
-                now=datetime.now(timezone.utc), active="send",
-                send_note=f"{to!r} is not in testRecipients."))
-            return
-
-        post = mailer.Mailer(ledger, _ids, domain_gate(),
-                             _smtp["host"], _smtp["port"])
-        result = post.send_one(sender, to, TEST_MESSAGE,
-                               datetime.now(timezone.utc))
-        if result.sent:
-            note = (f"Sent to {to}. Message-ID {result.message_id}. "
-                    "It counts against today's allowance.")
-        else:
-            note = f"Not sent — {result.reason}: {result.detail}"
-        print(f"send-test {sender} -> {to}: {result.reason} {result.detail}",
-              flush=True)
-
-        self._send(200 if result.sent else 400, ui.page(
+        if ok and why:
+            ok, headline, detail = False, "Sending rules will not load", why
+        self._send(status, ui.page(
             title="Sender", ok=ok, headline=headline, detail=detail,
             ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
-            now=datetime.now(timezone.utc), active="send", send_note=note))
+            msgs=_msgs, now=datetime.now(timezone.utc), active=active,
+            list_note=list_note, funnel_rows=funnel_rows,
+            compose={"sender": sender or (sorted(_ids)[0] if _ids else ""),
+                     "subject": subject, "body": body,
+                     "list_id": list_id, "note": note,
+                     "columns": self._columns(ledger, list_id)}))
 
-    def _page_with(self, ok, headline, detail, message):
-        self._send(400, ui.page(
-            title="Sender", ok=ok, headline=headline, detail=detail,
-            ledger=budget()[0], ids=_ids, gate=domain_gate(), smtp=_smtp,
-            now=datetime.now(timezone.utc), active="lists", list_note=message))
+    def do_POST(self):
+        path = self.path.split("?")[0].rstrip("/")
+        if path == "/login":
+            return self._do_login()
+        if path == "/logout":
+            return self._do_logout()
+        if not self._signed_in():
+            # Not the login page: a POST that quietly returned a page
+            # would look to the browser as though it had worked.
+            self._send(403, "<!DOCTYPE html><title>Signed out</title>"
+                            "<p>Session has expired. "
+                            "<a href=\"/\">Sign in</a> and try again.</p>")
+            return
+        if path == "/compose":
+            return self._compose()
+        if path == "/disarm":
+            return self._disarm()
+        if path == "/list-delete":
+            return self._list_delete()
+        if path == "/upload":
+            return self._upload()
+        if path == "/send-test":          # kept so an old tab still works
+            return self._compose()
+        self._send(404, "<!DOCTYPE html><title>Not found</title>"
+                        "<p>Not here.</p>")
+
+    # ----------------------------------------------------------- compose
+
+    def _compose(self):
+        ledger, why = budget()
+        if ledger is None:
+            return self._render()
+        form = self._form()
+        do = form.get("do", "")
+        sender = form.get("sender", "")
+        subject = (form.get("subject") or "").strip()
+        list_id = (form.get("list_id") or "").strip()
+        raw = form.get("html") or ""
+
+        # Clean before anything else touches it. What is stored, what is
+        # tested, what is scored and what is sent are all this one value,
+        # so none of them can disagree with what the others saw.
+        body, dropped = maildoc.clean(raw)
+        note = ""
+        if dropped:
+            note = "Cleaned out of the paste: " + ", ".join(dropped) + ". "
+
+        if sender not in _ids:
+            sender = sorted(_ids)[0] if _ids else ""
+
+        def back(extra="", status=200):
+            self._render(status, sender=sender, subject=subject, body=body,
+                         list_id=list_id, note=note + extra)
+
+        if do == "save":
+            name = (subject or "untitled")[:60]
+            try:
+                ledger.save_draft(name, subject, body)
+            except sendbudget.ConfigError as exc:
+                return back(str(exc), 400)
+            return back(f"Saved as {name!r}.")
+
+        if do == "test":
+            recipients = sorted(ledger.cfg["testRecipients"])
+            if not recipients:
+                return back("There is no address in testRecipients to "
+                            "send a test to.", 400)
+            to = recipients[0]
+            doc = maildoc.Document(subject=subject, html=body)
+            try:
+                subj, html, text = maildoc.render(
+                    doc, maildoc.sample_row(doc, to))
+            except MessageError as exc:
+                return back(f"Not sent — {exc}", 400)
+            post = mailer.Mailer(ledger, _ids, domain_gate(),
+                                 _smtp["host"], _smtp["port"])
+            result = post.send_one(
+                sender, to,
+                mailer.Message(subject=subj, text=text, html=html),
+                datetime.now(timezone.utc), test_copy=True)
+            print(f"test {sender} -> {to}: {result.reason} {result.detail}",
+                  flush=True)
+            if not result.sent:
+                return back(f"Not sent — {result.reason}: {result.detail}",
+                            400)
+            # Only a test that actually left the building unlocks arming.
+            ledger.record_test(sender, subject, body)
+            return back(f"Sent to {to}. Look at it, then arm. "
+                        "Editing anything after this locks arming again.")
+
+        if do == "arm":
+            try:
+                ledger.arm(sender, datetime.now(timezone.utc), subject, body,
+                           int(list_id) if list_id else None)
+            except (sendbudget.ConfigError, ValueError) as exc:
+                return back(f"Not armed — {exc}", 400)
+            print(f"armed {sender} list={list_id or 'none'}", flush=True)
+            return back("")
+
+        return back()
+
+    def _disarm(self):
+        ledger, _ = budget()
+        if ledger is None:
+            return self._render()
+        sender = self._form().get("sender", "")
+        ledger.disarm(sender, datetime.now(timezone.utc))
+        print(f"disarmed {sender}", flush=True)
+        self._render(note="Cancelled. Nothing further will go out today "
+                          "until something is armed again.")
+
+    # ------------------------------------------------------------- lists
+
+    def _list_delete(self):
+        ledger, _ = budget()
+        if ledger is None:
+            return self._render()
+        try:
+            ledger.delete_list(int(self._form().get("id") or 0))
+        except ValueError:
+            pass
+        self._render(active="lists")
+
+    def _upload(self):
+        ok, headline, detail = check_bucket()
+        ledger, why = budget()
+        if ledger is None:
+            return self._render()
+
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return self._render(400, active="lists",
+                                list_note="No file came through.")
+        if length > MAX_UPLOAD:
+            return self._render(
+                400, active="lists",
+                list_note=f"That file is {length / 1e6:.1f}MB. The limit "
+                          f"here is {MAX_UPLOAD // 1024 // 1024}MB — split "
+                          "it and try again.")
+        body = self.rfile.read(length)
+        ctype = self.headers.get("Content-Type", "")
+        name, data = first_file(ctype, body)
+        given = first_field(ctype, body, "name") or name or "list"
+        if not data:
+            return self._render(400, active="lists",
+                                list_note="That did not arrive as a file.")
+        try:
+            found = listimport.scan(data, name or "list.csv")
+        except listimport.ListError as exc:
+            return self._render(400, active="lists", list_note=str(exc))
+
+        # Count what the ledger would refuse before storing anything, so
+        # the report is about this list rather than about the file.
+        now = datetime.now(timezone.utc)
+        cutoff = int(now.timestamp()) - ledger.cfg["cooldownDays"] * 86400
+        held = cold = 0
+        for f in found.usable:
+            if ledger.is_suppressed(f.address):
+                held += 1
+            elif ledger.contacted_since(f.address, cutoff):
+                cold += 1
+
+        ledger.create_list(
+            given.strip()[:60] or "list", name,
+            found.columns,
+            [(f.address, f.row, f.role) for f in found.found])
+        rows = listimport.funnel(found, on_cooldown=cold, suppressed=held)
+        print(f"list {given!r}: {len(found.usable)} usable of "
+              f"{found.rows_read} rows", flush=True)
+        self._render(active="lists", funnel_rows=rows)
+
+
+def start_runner():
+    """The loop that sends what has been armed.
+
+    It is started here rather than lazily so that the log says, once, on
+    every boot, whether this container will send. RUNNER=off turns it
+    into a read-only dashboard, which is what you want on a box you are
+    only poking at.
+    """
+    if os.environ.get("RUNNER", "on").lower() == "off":
+        print("runner: off (RUNNER=off)", flush=True)
+        return None
+    ledger, why = budget()
+    if ledger is None:
+        print(f"runner: not started, config will not load: {why}", flush=True)
+        return None
+    post = mailer.Mailer(ledger, _ids, domain_gate(),
+                         _smtp["host"], _smtp["port"])
+    run = runner.Runner(ledger, post, sorted(_ids))
+    run.start()
+    print(f"runner: on, senders={sorted(_ids)}, mode={ledger.cfg['mode']}. "
+          "Nothing sends until a message is armed.", flush=True)
+    return run
 
 
 if __name__ == "__main__":
-    print(f"sender listening on {PORT}, bucket={BUCKET or '(not set)'}", flush=True)
+    print(f"sender listening on {PORT}, bucket={BUCKET or '(not set)'}",
+          flush=True)
+    start_runner()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 

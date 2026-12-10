@@ -1,0 +1,11 @@
+Subject: Quick question about work in {{town}}
+
+Hello {{name|there}},
+
+I came across {{company}} while looking for trades covering {{town}}.
+
+Are you taking on new work at the moment? If so I will send over the
+details and you can tell me whether it is the sort of job you do.
+
+UJ
+info@mail-activity.com

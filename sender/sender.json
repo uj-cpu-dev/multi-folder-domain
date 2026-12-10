@@ -37,7 +37,8 @@
       "fromName": "Wayne Rooney",
       "passwordEnv": "SMTP_PASSWORD_MAIL",
       "dailyCap": 10,
-      "hourlyLimit": 100
+      "hourlyLimit": 100,
+      "message": "intro"
     }
   },
   "_note_senders": "CHANGE 'domain' AND EVERYTHING FOLLOWS — the From address, the SMTP username, and the DNS records that get checked before anything sends. 'mailbox' is the part before the @, so this sender is hello@roxyapples.com. 'passwordEnv' is the NAME of the environment variable holding that mailbox's password, never the password. One per domain: two senders on different domains may not share a variable, because two mailboxes do not share a password. hourlyLimit matters because a day's allowance sent in ten minutes breaks the provider's 500-an-hour rule while staying under 550 a day.",

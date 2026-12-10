@@ -22,6 +22,8 @@ import html
 from datetime import datetime
 from typing import Any
 
+import composeui
+
 E = html.escape
 
 CSS = """
@@ -359,8 +361,8 @@ ICONS = {
     "domains": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18"/>',
 }
 
-SECTIONS = [("dash", "Dashboard"), ("send", "Send"), ("lists", "Lists"),
-            ("messages", "Messages"), ("inbox", "Inbox"),
+SECTIONS = [("dash", "Dashboard"), ("messages", "Compose"),
+            ("lists", "Lists"), ("inbox", "Inbox"),
             ("activity", "Activity"), ("settings", "Settings")]
 
 
@@ -660,7 +662,7 @@ def dashboard(ledger, ids: dict, gate, now: datetime) -> str:
 
 # ── other sections ───────────────────────────────────────────────────
 
-def send_view(ledger, ids: dict, note: str = "") -> str:
+def send_view(ledger, ids: dict, msgs: dict, note: str = "") -> str:
     recips = sorted(ledger.cfg["testRecipients"])
     if not recips:
         return ('<div class=card>' + todo(
@@ -670,6 +672,26 @@ def send_view(ledger, ids: dict, note: str = "") -> str:
     sel_s = "".join(f'<option value="{E(n)}">{E(n)} &mdash; '
                     f'{E(ids[n].address) if n in ids else ""}</option>'
                     for n in sorted(ids))
+
+    # Show the message that will actually be sent, rendered for the first
+    # test address, so the preview and the send cannot differ.
+    preview = ""
+    for name, who in sorted(ids.items()):
+        m = msgs.get(getattr(who, "message", ""))
+        if not m:
+            continue
+        try:
+            import messages as _m
+            subj, body = m.render(_m.sample_row(m, recips[0]))
+            preview += (f'<div class=env style="margin-bottom:13px">'
+                        f'<div class=hd>'
+                        f'<div><i>From</i><span>{E(who.header)}</span></div>'
+                        f'<div><i>To</i><span>{E(recips[0])}</span></div>'
+                        f'<div><i>Subject</i><span>{E(subj)}</span></div></div>'
+                        f'<div class=bd>{E(body)}</div></div>')
+        except Exception as exc:                               # noqa: BLE001
+            preview += (f'<div class="note bad">{E(who.domain)} cannot be '
+                        f'tested from here: {E(str(exc))}</div>')
     sel_r = "".join(f'<option value="{E(r)}">{E(r)}</option>' for r in recips)
     msg = f'<div class="note">{E(note)}</div>' if note else ""
     return (
@@ -677,6 +699,8 @@ def send_view(ledger, ids: dict, note: str = "") -> str:
         '<div class=card><div class=ch><h2>Send a test</h2></div>'
         '<p style="font-size:12.5px;color:var(--soft);margin:0 0 14px">'
         'One message, to an address named in <span class=mono>testRecipients</span>. '
+        'There is no list behind this button, so a field that would come from '
+        'a CSV column arrives as <span class=mono>[its name]</span>. '
         'It runs every check a real send runs: the domain&rsquo;s records, the '
         'window, the caps, the cooldown and the opt-out list, and it counts '
         'against today&rsquo;s allowance.</p>'
@@ -687,7 +711,8 @@ def send_view(ledger, ids: dict, note: str = "") -> str:
         f'<select id=f-s name=sender>{sel_s}</select></div>'
         f'<div><label class=lbl for=f-r>To</label>'
         f'<select id=f-r name=to>{sel_r}</select></div>'
-        '<button class="btn pri" type=submit>Send one</button></div></form></div>'
+        '<button class="btn pri" type=submit>Send one</button></div></form>'
+        + preview + '</div>'
         '<div class=card><div class=ch><h2>Queue</h2></div>' +
         todo("not built", "Nothing is scheduled",
              "The Mon-to-Thu scheduler and the spread-out pacing are designed "
@@ -716,13 +741,49 @@ def lists_view(results: str = "", note: str = "") -> str:
              "substantial piece.") + '</div>')
 
 
-def messages_view(ids: dict) -> str:
-    return ('<div class=card><div class=ch><h2>Messages</h2></div>' +
-            todo("not built", "The test message is hardcoded",
-                 "One file per message in sender/messages/, each domain "
-                 "pointing at its own, with {{fields}} from the CSV and a "
-                 "follow-up five working days later. Designed, not written.") +
-            '</div>')
+def messages_view(ids: dict, msgs: dict) -> str:
+    if not msgs:
+        return ('<div class=card><div class=ch><h2>Messages</h2></div>' +
+                todo("not loaded", "No message files were read",
+                     "They live in sender/messages/, one .txt each.") + '</div>')
+    used = {}
+    for name, who in ids.items():
+        used.setdefault(getattr(who, "message", ""), []).append(who.domain)
+
+    rows = ""
+    for name, m in sorted(msgs.items()):
+        where = used.get(name, [])
+        tag = ('<span class="pill p-ac">' + E(", ".join(sorted(where)))
+               + '</span>') if where else '<span class="pill p-id">not in use</span>'
+        need = ", ".join("{{" + f + "}}" for f in m.required) or "&mdash;"
+        opt = ", ".join("{{" + f + "}}" for f in sorted(m.optional)) or "&mdash;"
+        rows += (f'<tr><td class=mono>{E(name)}</td>'
+                 f'<td class=dim>{E(m.subject)}</td><td>{tag}</td>'
+                 f'<td class="mono dim">{need}</td>'
+                 f'<td class="mono dim">{opt}</td></tr>')
+
+    cards = ""
+    for name, m in sorted(msgs.items()):
+        cards += (f'<div class=card><div class=ch>'
+                  f'<h2 class=mono>{E(name)}.txt</h2></div>'
+                  f'<div class=env><div class=bd>Subject: {E(m.subject)}\n\n'
+                  f'{E(m.text)}</div></div></div>')
+
+    return ('<div class=card><div class=ch><h2>Message files</h2>'
+            '<span class=scopetag style="margin-left:auto">'
+            'sender/messages/</span></div>'
+            '<div class=tbl><table><thead><tr><th>File</th><th>Subject</th>'
+            '<th>Used by</th><th>Needs a column</th><th>Has a fallback</th>'
+            '</tr></thead><tbody>' + rows + '</tbody></table></div>'
+            '<div class="note" style="margin-top:13px">A field under '
+            '<b>needs a column</b> must be present and non-empty in the CSV '
+            'row, or that one message is not sent and says which field was '
+            'missing. Write <span class=mono>{{name|there}}</span> where an '
+            'empty cell is acceptable.</div></div>'
+            '<div class="note warn">Follow-ups are not built. Each domain '
+            'sends one message; a second touch five working days later needs '
+            'the inbox reader first, so that a reply can cancel it.</div>'
+            + cards)
 
 
 def inbox_view() -> str:
@@ -817,8 +878,12 @@ def settings_view(ledger, ids: dict, gate, smtp: dict) -> str:
 # ── the document ─────────────────────────────────────────────────────
 
 def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
-         gate, smtp: dict, now: datetime, active: str = "dash",
-         send_note: str = "", list_note: str = "", results: str = "") -> str:
+         gate, smtp: dict, now: datetime, msgs: dict | None = None,
+         active: str = "dash", send_note: str = "", list_note: str = "",
+         results: str = "", compose: dict | None = None,
+         funnel_rows=None) -> str:
+    msgs = msgs or {}
+    compose = compose or {}
     if ledger is None:
         body = (f'<div class=card><div class=ch><h2>{E(headline)}</h2></div>'
                 f'<div class="note bad">{E(detail)}</div></div>')
@@ -831,11 +896,11 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
         views = (
             f'<section class="view{" on" if active=="dash" else ""}" id=dash>'
             f'{alert}{dashboard(ledger, ids, gate, now)}</section>'
-            f'<section class="view{" on" if active=="send" else ""}" id=send>'
-            f'{send_view(ledger, ids, send_note)}</section>'
             f'<section class="view{" on" if active=="lists" else ""}" id=lists>'
-            f'{lists_view(results, list_note)}</section>'
-            f'<section class="view" id=messages>{messages_view(ids)}</section>'
+            f'{composeui.lists_view(ledger, funnel_rows, list_note)}</section>'
+            f'<section class="view{" on" if active=="messages" else ""}"'
+            f' id=messages>'
+            f'{composeui.compose_view(ledger, ids, now, **compose)}</section>'
             f'<section class="view" id=inbox>{inbox_view()}</section>'
             f'<section class="view{" on" if active=="activity" else ""}" id=activity>'
             f'{activity_view(ledger)}</section>'
@@ -849,8 +914,8 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
     topnav = "".join(
         "<button" + (CUR if k == active else "")
         + " onclick=\"go('" + k + "')\">" + E(label) + "</button>"
-        for k, label in [("dash", "Dashboard"), ("send", "Send"),
-                         ("inbox", "Inbox"), ("settings", "Settings")])
+        for k, label in [("dash", "Dashboard"), ("messages", "Compose"),
+                         ("lists", "Lists"), ("settings", "Settings")])
 
     return f"""<!DOCTYPE html>
 <html lang=en><head><meta charset=utf-8>
@@ -867,7 +932,7 @@ catch(e){{}}
 <link rel=preconnect href="https://fonts.googleapis.com">
 <link rel=preconnect href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel=stylesheet>
-<style>{CSS}</style></head><body>
+<style>{CSS}</style>{composeui.CSS}</head><body>
 <div class=top>
   <div class=logo><span class=mk>SND</span><b>Sender</b></div>
   <nav class=topnav>{topnav}</nav>
@@ -878,6 +943,11 @@ catch(e){{}}
     <svg class=t-dark viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>
   </button>
   <div class=me><span class=av>UJ</span><b>UJ</b></div>
+  <form method=post action="/logout" style="margin:0">
+    <button class=iconbtn type=submit title="Sign out"
+      aria-label="Sign out"><svg viewBox="0 0 24 24"><path d="M10 4H6a2 2 0
+      0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M16 17l5-5-5-5M21 12H10"/>
+      </svg></button></form>
 </div>
 <div class=ribbon>Live. Sends only to the addresses in testRecipients.</div>
 <div class=frame>{side}<div class=panel>{views}</div></div>
@@ -912,4 +982,4 @@ function scope(btn,name){{
   document.querySelectorAll('[data-domain]').forEach(function(el){{
     el.style.display=(!name||el.dataset.domain===name)?'':'none';}});
 }}
-</script></body></html>"""
+</script>{composeui.SCRIPT}</body></html>"""

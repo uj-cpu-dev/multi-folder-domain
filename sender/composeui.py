@@ -1,0 +1,569 @@
+"""The Compose and Lists screens.
+
+Kept out of ui.py because that file already owns the shell — the
+sidebar, the dashboard and the stylesheet — and this is the one screen
+where a mistake sends email. It is easier to be careful about a file
+that does one thing.
+
+Every state the page can be in is decided here rather than in the
+browser, so what the page says and what the server will do cannot drift
+apart: if the Arm button is enabled, arm() will accept; if it is locked,
+arm() will refuse, for the reason printed next to it.
+"""
+from __future__ import annotations
+
+import html as _html
+import json
+
+import maildoc
+import mailscore
+
+E = _html.escape
+
+FONTS = ("Arial", "Helvetica", "Georgia", "Times New Roman", "Verdana",
+         "Tahoma", "Trebuchet MS", "Courier New")
+
+SVG = ('<svg width=15 height=15 viewBox="0 0 20 20" fill=none '
+       'stroke=currentColor stroke-width="1.7" stroke-linecap=round '
+       'stroke-linejoin=round>{}</svg>')
+
+ICONS = {
+    "left": SVG.format('<path d="M3 5h14M3 10h9M3 15h12"/>'),
+    "centre": SVG.format('<path d="M3 5h14M6 10h8M4 15h12"/>'),
+    "right": SVG.format('<path d="M3 5h14M8 10h9M5 15h12"/>'),
+    "ul": SVG.format(
+        '<circle cx="4" cy="5" r="1.3" fill=currentColor stroke=none />'
+        '<circle cx="4" cy="10" r="1.3" fill=currentColor stroke=none />'
+        '<circle cx="4" cy="15" r="1.3" fill=currentColor stroke=none />'
+        '<path d="M8 5h9M8 10h9M8 15h9"/>'),
+    "ol": SVG.format(
+        '<path d="M8 5h9M8 10h9M8 15h9"/>'
+        '<text x="1.5" y="7" font-size="6" fill=currentColor '
+        'stroke=none>1</text>'
+        '<text x="1.5" y="12.5" font-size="6" fill=currentColor '
+        'stroke=none>2</text>'
+        '<text x="1.5" y="18" font-size="6" fill=currentColor '
+        'stroke=none>3</text>'),
+    "link": SVG.format(
+        '<path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.5-2.5a3.54 3.54 0 0 0-5-5'
+        'L9.6 5.4"/><path d="M11.5 8.5a3.5 3.5 0 0 0-5 0L4 11a3.54 3.54 0 '
+        '0 0 5 5l1.4-1.4"/>'),
+    "img": SVG.format('<rect x="2.5" y="3.5" width="15" height="13" '
+                      'rx="2" /><circle cx="7" cy="8" r="1.4" />'
+                      '<path d="M3 14l4-4 4 4 3-3 3 3"/>'),
+    "quote": SVG.format('<path d="M7 6v5H3V8a2 2 0 0 1 2-2zm9 0v5h-4V8a2 2 '
+                        '0 0 1 2-2z"/><path d="M3 11c0 2 1 3 3 3m7-3c0 2 1 '
+                        '3 3 3"/>'),
+    "hl": SVG.format('<path d="M5 13l6-6 3 3-6 6H5z"/><path d="M3 17h14"/>'),
+    "clear": SVG.format('<path d="M7 6h10M11 6l-3 11M4.5 11h7"/>'),
+    "colour": ('<svg width=15 height=15 viewBox="0 0 20 20" fill=none>'
+               '<text x="3.5" y="13" font-size="11" font-weight="600" '
+               'fill=currentColor>A</text><rect x="3" y="15" width="14" '
+               'height="3" rx="1.2" fill="#c42f49"/></svg>'),
+}
+
+
+def _btn(cmd, title, label, extra=""):
+    return (f'<button type=button data-cmd="{cmd}" title="{E(title)}"'
+            f'{extra}>{label}</button>')
+
+
+def toolbar(fields) -> str:
+    opts = "".join(f'<option value="{E(f)}">{E(f)}</option>' for f in FONTS)
+    sizes = "".join(
+        f'<option value="{v}"{" selected" if v == "3" else ""}>{n}</option>'
+        for v, n in (("1", "Small"), ("3", "Normal"), ("5", "Large"),
+                     ("7", "Huge")))
+    fld = "".join(f'<button type=button data-field="{E(f)}">{E(f)}</button>'
+                  for f in fields) or \
+        '<span class=none>Upload a list and its columns appear here</span>'
+    return (
+        '<div class=tb>'
+        f'<select data-cmd=fontName title=Font style="width:84px">{opts}'
+        '</select>'
+        f'<select data-cmd=fontSize title=Size style="width:72px">{sizes}'
+        '</select>'
+        '<i class=sep></i>'
+        + _btn("bold", "Bold", "<b>B</b>")
+        + _btn("italic", "Italic", "<i>I</i>")
+        + _btn("underline", "Underline", "<u>U</u>")
+        + _btn("strikeThrough", "Strikethrough", "<s>S</s>")
+        + '<i class=sep></i>'
+        + _btn("foreColor", "Text colour", ICONS["colour"])
+        + _btn("hiliteColor", "Highlight", ICONS["hl"])
+        + '<i class=sep></i>'
+        + _btn("justifyLeft", "Align left", ICONS["left"])
+        + _btn("justifyCenter", "Centre", ICONS["centre"])
+        + _btn("justifyRight", "Align right", ICONS["right"])
+        + _btn("insertUnorderedList", "Bulleted list", ICONS["ul"])
+        + _btn("insertOrderedList", "Numbered list", ICONS["ol"])
+        + _btn("formatBlock:blockquote", "Quote", ICONS["quote"])
+        + '<i class=sep></i>'
+        + _btn("createLink", "Link", ICONS["link"])
+        + _btn("insertImage", "Image", ICONS["img"])
+        + _btn("removeFormat", "Clear formatting", ICONS["clear"])
+        + '<i class=sep></i>'
+        + '<button type=button class=fld id=fieldbtn>+ Field</button>'
+        f'<div class=fldmenu id=fldmenu>{fld}</div>'
+        '</div>')
+
+
+def _flag(check) -> str:
+    cost = f' <span class=cost>&minus;{check.cost}</span>' if check.cost \
+        else ""
+    return (f'<div class="flag {check.kind}"><s></s><div>{E(check.title)}'
+            f'{cost}<em>{E(check.note)}</em></div></div>')
+
+
+def panel(subject: str, html: str) -> str:
+    doc = maildoc.Document(subject=subject, html=html)
+    sc = mailscore.score(subject, html, doc.text)
+    flags = "".join(_flag(c) for c in sc.checks)
+    return (
+        '<div class=card style="margin:0"><div class=ch>'
+        '<h2 style="font-size:13px">What filters see</h2></div>'
+        f'<div class=scorebox><b class="s-{sc.kind}">{sc.value}</b>'
+        '<i>out of 100</i></div>'
+        f'{flags}'
+        '<p class=hint style="margin-top:13px">Advisory, not a block. The '
+        'button works at any score &mdash; this is here so the trade is in '
+        'front of you rather than a surprise three weeks from now.</p>'
+        '</div>')
+
+
+def _steps(has_body, tested_at, armed, remaining, window_text):
+    def step(state, n, title, note):
+        return (f'<div class="step {state}"><n>{n}</n><div>{E(title)}'
+                f'<em>{E(note)}</em></div></div>')
+
+    s1 = "done" if has_body else "now"
+    s2 = "done" if tested_at else ("now" if has_body else "")
+    s3 = "done" if armed else ("now" if tested_at else "")
+    return (
+        step(s1, "1", "Write or paste the message",
+             "Formatting is yours. It is converted to inline styles on "
+             "save, because email clients ignore stylesheets.")
+        + step(s2, "2", "Send yourself one test copy",
+               "Arming stays locked until a copy of this exact text has "
+               "gone out." if not tested_at
+               else f"Sent {tested_at[:16].replace('T', ' ')}. Editing "
+                    "anything clears this.")
+        + step(s3, "3", "Arm the run",
+               f"{remaining} on the list. {window_text}"))
+
+
+def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
+                 body: str, list_id, note: str = "",
+                 columns=()) -> str:
+    """The whole flow: write, test, arm."""
+    if not ids:
+        return ('<div class=card><div class=ch><h2>Compose</h2></div>'
+                '<p class=hint>No sender is configured, so there is '
+                'nothing to write from.</p></div>')
+    sender = sender if sender in ids else sorted(ids)[0]
+    who = ids[sender]
+    armed = ledger.armed(sender, now)
+    tested_at = ledger.tested(sender, subject, body)
+    remaining = ledger.remaining(sender, now)
+    # Before arming, the number that matters is what the
+    # chosen list would send to, not what is armed (nothing).
+    ready = ledger.ready_count(list_id, now)
+    lists = ledger.lists()
+    drafts = ledger.drafts()
+    window = ledger.window_text()
+
+    msg = f'<div class="note {"bad" if "not" in note.lower() else "ok"}">' \
+          f'{E(note)}</div>' if note else ""
+
+    # ---- armed: the page stops being an editor and becomes a receipt --
+    if armed:
+        doc = maildoc.Document(subject=armed["subject"], html=armed["html"])
+        return (
+            msg +
+            '<div class=card><div class=ch><h2>Armed &mdash; '
+            f'{E(who.domain)}</h2></div>'
+            f'<div class="note ok"><b>Armed for {E(who.domain)}.</b> '
+            f'{remaining} still to go, {E(window)}, from '
+            f'{E(who.header)}. Subject: &ldquo;{E(armed["subject"])}'
+            '&rdquo;.</div>'
+            '<div class=env style="margin:13px 0"><div class=bd>'
+            f'{E(doc.text)}</div></div>'
+            '<form method=post action="/disarm" style="display:inline">'
+            f'<input type=hidden name=sender value="{E(sender)}">'
+            '<button class="btn ghost" type=submit>Cancel and edit</button>'
+            '</form>'
+            '<p class=hint style="margin-top:11px">Cancelling stops what '
+            'has not gone yet. Anything already sent has gone.</p>'
+            '</div>')
+
+    # ---- the editor ------------------------------------------------
+    sel_sender = "".join(
+        f'<option value="{E(n)}"{" selected" if n == sender else ""}>'
+        f'{E(n)} &mdash; {E(ids[n].address)}</option>' for n in sorted(ids))
+    sel_list = '<option value="">No list &mdash; nothing will send</option>'
+    sel_list += "".join(
+        f'<option value="{l["id"]}"'
+        f'{" selected" if str(l["id"]) == str(list_id) else ""}>'
+        f'{E(l["name"])} ({l["usable"]})</option>' for l in lists)
+
+    chips = "".join(
+        f'<button class=chip type=button data-draft="{E(d["name"])}">'
+        f'{E(d["name"])}</button>' for d in drafts) or \
+        '<span class=hint>None saved yet.</span>'
+
+    can_arm = bool(tested_at) and bool(subject.strip()) and bool(body.strip())
+    why = ("" if can_arm else
+           "Locked until a test copy of this exact text has gone out.")
+
+    return (
+        msg +
+        '<div class=card><div class=ch><h2>Today&rsquo;s message &mdash; '
+        f'{E(who.domain)}</h2></div>'
+        '<p class=hint style="margin:0 0 4px">Nothing goes out from this '
+        'domain until a message here is armed. Right now <b>nothing is '
+        'armed</b>, so today&rsquo;s run will send zero.</p>'
+        + _steps(bool(body.strip()), tested_at, None, ready, window)
+        + '</div>'
+
+        '<form method=post action="/compose" id=composeform>'
+        f'<input type=hidden name=html id=htmlfield>'
+        '<div class=card><div class=ch><h2>Compose</h2></div>'
+        '<div class=cmp><div>'
+        f'<div class=drafts><span>Load a draft</span>{chips}'
+        '<em>Saved here, not in git. Editing one never needs a push.</em>'
+        '</div>'
+        '<div class=aud><span>From</span>'
+        f'<select name=sender onchange="this.form.action=\'/compose\';'
+        'this.form.submit()">' + sel_sender + '</select>'
+        '<span>Send to</span>'
+        f'<select name=list_id>{sel_list}</select>'
+        f'<span class=nums><span><b>{ready}</b> ready</span></span>'
+        '</div>'
+        '<div class=subj><input name=subject aria-label=Subject '
+        f'value="{E(subject, quote=True)}" placeholder="Subject line">'
+        '</div>'
+        + toolbar(columns) +
+        f'<div class=ed id=editor contenteditable=true spellcheck=true>'
+        f'{body or "<p><br></p>"}</div>'
+        '<div class=acts>'
+        '<button class="btn ghost" type=submit name=do value=save>'
+        'Save draft</button>'
+        '<button class="btn ghost" type=submit name=do value=test>'
+        'Send me a test copy</button>'
+        f'<button class=btn type=submit name=do value=arm'
+        f'{"" if can_arm else " disabled"}>Arm today&rsquo;s run</button>'
+        f'<span class=hint>{E(why)}</span>'
+        '</div></div>'
+        f'<div>{panel(subject, body)}</div>'
+        '</div></div></form>')
+
+
+def lists_view(ledger, funnel_rows=None, note: str = "") -> str:
+    lists = ledger.lists()
+    msg = f'<div class="note bad">{E(note)}</div>' if note else ""
+
+    report = ""
+    if funnel_rows:
+        rows = "".join(
+            f'<div class="{"tot" if label == "ready to send" else ""}'
+            f'{" cut" if count < 0 else ""}"><b>'
+            f'{"&minus;" + str(abs(count)) if count < 0 else count}</b>'
+            f'<span>{E(label)}{f"<em>{E(why)}</em>" if why else ""}</span>'
+            '</div>' for count, label, why in funnel_rows)
+        report = ('<div class=card><div class=ch><h2>That upload</h2></div>'
+                  f'<div class=funnel>{rows}</div></div>')
+
+    if lists:
+        body = "".join(
+            '<div class=listrow><div><b>' + E(l["name"]) + '</b>'
+            f'<em>{l["usable"]} to send'
+            + (f', {l["total"] - l["usable"]} held' if l["total"] > l["usable"]
+               else "")
+            + (f' &middot; from {E(l["source"])}' if l["source"] else "")
+            + '</em>'
+            + ('<em>columns: ' + E(", ".join(l["columns"])) + '</em>'
+               if l["columns"] else "")
+            + '</div>'
+            '<form method=post action="/list-delete">'
+            f'<input type=hidden name=id value="{l["id"]}">'
+            '<button class="btn ghost" type=submit>Delete</button>'
+            '</form></div>' for l in lists)
+    else:
+        body = ('<p class=hint>No lists yet. Upload a CSV and every cell '
+                'is scanned for an address &mdash; it does not need a '
+                'column called &ldquo;email&rdquo;.</p>')
+
+    return (
+        msg + report +
+        '<div class=card><div class=ch><h2>Upload a list</h2></div>'
+        '<form method=post action="/upload" enctype="multipart/form-data">'
+        '<div class=aud><input type=file name=file accept=".csv,.tsv,.txt" '
+        'required>'
+        '<input name=name placeholder="Name this list" required '
+        'style="flex:1;min-width:140px">'
+        '<button class=btn type=submit>Scan it</button></div>'
+        '<p class=hint style="margin:9px 0 0">Every cell is read, so an '
+        'address in a notes column is still found. The other columns are '
+        'kept so a list can be filtered later.</p>'
+        '</form></div>'
+        '<div class=card><div class=ch><h2>Lists</h2></div>'
+        + body + '</div>')
+
+
+# The editor's behaviour. Kept here next to the markup it drives.
+SCRIPT = """
+<script>
+(function(){
+  var ed=document.getElementById('editor');
+  if(!ed)return;
+  var form=document.getElementById('composeform');
+  var field=document.getElementById('htmlfield');
+
+  function cmd(c,v){try{document.execCommand(c,false,v||null);}catch(e){}}
+
+  document.querySelectorAll('.tb [data-cmd]').forEach(function(el){
+    if(el.tagName==='SELECT'){
+      el.addEventListener('change',function(){
+        ed.focus();cmd(el.dataset.cmd,el.value);});
+      return;
+    }
+    el.addEventListener('mousedown',function(e){e.preventDefault();});
+    el.addEventListener('click',function(){
+      var c=el.dataset.cmd;
+      ed.focus();
+      if(c==='createLink'){
+        var u=window.prompt('Link address','https://');
+        if(u){cmd('createLink',u);}
+        return;
+      }
+      if(c==='insertImage'){
+        var i=window.prompt('Image address (https://...)','https://');
+        if(i){cmd('insertImage',i);}
+        return;
+      }
+      if(c==='foreColor'||c==='hiliteColor'){
+        var col=window.prompt('Colour (name or #rrggbb)','#c42f49');
+        if(col){cmd(c,col);}
+        return;
+      }
+      if(c.indexOf('formatBlock:')===0){
+        cmd('formatBlock','<'+c.split(':')[1]+'>');return;
+      }
+      cmd(c);
+      el.classList.toggle('on');
+    });
+  });
+
+  var fb=document.getElementById('fieldbtn');
+  var fm=document.getElementById('fldmenu');
+  if(fb&&fm){
+    fb.addEventListener('click',function(e){
+      e.stopPropagation();fm.classList.toggle('open');});
+    document.addEventListener('click',function(){fm.classList.remove('open');});
+    fm.querySelectorAll('[data-field]').forEach(function(b){
+      b.addEventListener('mousedown',function(e){e.preventDefault();});
+      b.addEventListener('click',function(){
+        ed.focus();cmd('insertText','{{'+b.dataset.field+'}}');
+        fm.classList.remove('open');});
+    });
+  }
+
+  // A paste is the main way something unwanted gets in. Taking the
+  // plain text and letting the person re-format is both safer and, in
+  // practice, what they wanted: pasted Word styling never matches.
+  ed.addEventListener('paste',function(e){
+    e.preventDefault();
+    var t=(e.clipboardData||window.clipboardData).getData('text/plain');
+    cmd('insertText',t);
+  });
+
+  if(form){form.addEventListener('submit',function(){
+    field.value=ed.innerHTML;});}
+
+  document.querySelectorAll('[data-draft]').forEach(function(b){
+    b.addEventListener('click',function(){
+      window.location='/?tab=messages&draft='+
+        encodeURIComponent(b.dataset.draft);});
+  });
+})();
+</script>
+"""
+
+CSS = """
+<style>
+.cmp{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px;
+ align-items:start}
+@media(max-width:1000px){.cmp{grid-template-columns:minmax(0,1fr)}}
+.hint{font-size:12.5px;color:var(--soft);line-height:1.5}
+.drafts{display:flex;flex-wrap:wrap;gap:7px;align-items:center;
+ margin:0 0 13px;font-size:12.5px}
+.drafts span{color:var(--soft);margin-right:3px}
+.drafts em{font-style:normal;color:var(--faint);font-size:11.5px;
+ flex-basis:100%}
+.chip{background:var(--card-2);border:1px solid var(--line);color:var(--ink);
+ border-radius:99px;padding:5px 12px;font:500 12.5px sans-serif;cursor:pointer}
+.chip:hover{border-color:var(--c-send);color:var(--c-send)}
+.aud{display:flex;flex-wrap:wrap;gap:10px;align-items:center;
+ padding:11px 13px;background:var(--card-2);border:1px solid var(--line);
+ border-radius:9px;margin:0 0 13px;font-size:13px}
+.aud select,.aud input{background:var(--card);border:1px solid var(--line);
+ color:var(--ink);border-radius:7px;padding:7px 10px;font:inherit;
+ font-size:13px}
+.aud .nums{margin-left:auto;font-size:12px;color:var(--soft)}
+.aud .nums b{color:var(--ink);font-weight:600}
+.subj{display:flex;gap:10px;align-items:center;margin:0 0 12px}
+.subj input{flex:1;min-width:0;background:var(--card-2);
+ border:1px solid var(--line);color:var(--ink);border-radius:9px;
+ padding:10px 12px;font:inherit;font-size:14px}
+.subj input:focus{outline:2px solid var(--c-send);outline-offset:1px}
+.tb{display:flex;flex-wrap:wrap;gap:3px;padding:7px;background:var(--card-2);
+ border:1px solid var(--line);border-bottom:0;border-radius:9px 9px 0 0;
+ position:relative}
+.tb button{display:inline-flex;align-items:center;justify-content:center}
+.tb button,.tb select{background:transparent;border:1px solid transparent;
+ color:var(--ink);border-radius:6px;min-width:28px;height:29px;padding:0 5px;
+ font-size:13px;cursor:pointer;line-height:1}
+.tb button:hover,.tb select:hover{background:var(--track);
+ border-color:var(--line)}
+.tb button.on{background:var(--c-send);color:#fff;border-color:var(--c-send)}
+.tb select{font-size:12px;max-width:96px}
+.tb .sep{width:1px;background:var(--line);margin:2px 1px;align-self:stretch}
+.tb .fld{background:var(--c-send);color:#fff;font-weight:600;padding:0 10px}
+.fldmenu{display:none;position:absolute;right:7px;top:42px;z-index:6;
+ background:var(--card);border:1px solid var(--line);border-radius:9px;
+ box-shadow:0 12px 30px rgba(0,0,0,.16);padding:6px;min-width:150px;
+ max-height:240px;overflow:auto}
+.fldmenu.open{display:block}
+.fldmenu button{display:block;width:100%;text-align:left;background:none;
+ border:0;color:var(--ink);padding:7px 9px;border-radius:6px;cursor:pointer;
+ font:500 12.5px ui-monospace,monospace}
+.fldmenu button:hover{background:var(--track)}
+.fldmenu .none{display:block;padding:8px 9px;font-size:12px;
+ color:var(--soft)}
+.ed{min-height:320px;max-height:520px;overflow:auto;background:var(--card);
+ border:1px solid var(--line);border-radius:0 0 9px 9px;padding:16px 18px;
+ font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+ color:var(--ink)}
+.ed:focus{outline:0;border-color:var(--c-send)}
+.ed p{margin:0 0 11px}
+.acts{display:flex;gap:9px;flex-wrap:wrap;margin:15px 0 0;align-items:center}
+.btn{background:var(--grad);color:var(--on-grad);border:0;border-radius:9px;
+ padding:11px 17px;font:600 13.5px sans-serif;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn[disabled]{opacity:.42;cursor:not-allowed}
+.scorebox{text-align:center;padding:4px 0 12px}
+.scorebox b{display:block;font-size:40px;line-height:1;letter-spacing:-1.5px}
+.scorebox .s-good{color:var(--good)}
+.scorebox .s-warn{color:var(--warn)}
+.scorebox .s-bad{color:var(--bad)}
+.scorebox i{font-style:normal;font-size:11.5px;color:var(--soft);
+ text-transform:uppercase;letter-spacing:.09em}
+.flag{display:flex;gap:9px;align-items:flex-start;font-size:12.5px;
+ padding:8px 0;border-top:1px solid var(--line);line-height:1.45}
+.flag s{text-decoration:none;flex:0 0 7px;height:7px;border-radius:50%;
+ margin-top:5px}
+.flag.good s{background:var(--good)}
+.flag.warn s{background:var(--warn)}
+.flag.bad s{background:var(--bad)}
+.flag em{font-style:normal;color:var(--soft);display:block;font-size:11.5px;
+ margin-top:2px}
+.flag .cost{color:var(--soft);font-size:11px}
+.step{display:flex;gap:12px;align-items:center;padding:13px 0;
+ border-top:1px solid var(--line)}
+.step n{flex:0 0 23px;height:23px;border-radius:50%;background:var(--track);
+ color:var(--soft);font:600 12px/23px sans-serif;text-align:center}
+.step.done n{background:var(--good);color:#fff}
+.step.now n{background:var(--c-send);color:#fff}
+.step div{flex:1;min-width:0;font-size:13px}
+.step div em{font-style:normal;color:var(--soft);display:block;font-size:12px;
+ margin-top:2px}
+.funnel{font-size:13px}
+.funnel div{display:flex;gap:12px;padding:8px 0;
+ border-top:1px solid var(--line);align-items:baseline}
+.funnel div:first-child{border-top:0}
+.funnel b{flex:0 0 62px;text-align:right;font-variant-numeric:tabular-nums}
+.funnel em{display:block;font-style:normal;color:var(--soft);font-size:12px;
+ margin-top:2px}
+.funnel .tot b,.funnel .tot{color:var(--good);font-weight:600}
+.funnel .cut b{color:var(--soft)}
+.listrow{display:flex;gap:12px;align-items:center;padding:11px 0;
+ border-top:1px solid var(--line)}
+.listrow:first-of-type{border-top:0}
+.listrow div{flex:1;min-width:0;font-size:13.5px}
+.listrow em{font-style:normal;display:block;color:var(--soft);
+ font-size:12px;margin-top:2px}
+</style>
+"""
+
+
+LOGIN_CSS = """
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;
+ background:#f7f6f3;color:#16161c;
+ font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme:dark){body{background:#0e0e12;color:#edecf2}
+ .box{background:#17171d!important;border-color:#26262f!important}
+ input{background:#0e0e12!important;border-color:#2c2c36!important;
+  color:#edecf2!important}}
+.box{width:min(92vw,370px);background:#fff;border:1px solid #e5e3dc;
+ border-radius:16px;padding:30px 28px;
+ box-shadow:0 18px 50px rgba(0,0,0,.07)}
+.mark{width:40px;height:40px;border-radius:11px;
+ background:linear-gradient(140deg,#0d8ba3,#6845c0);color:#fff;
+ display:grid;place-items:center;font:700 13px sans-serif;
+ letter-spacing:.04em;margin:0 0 17px}
+h1{font-size:18px;margin:0 0 5px;letter-spacing:-.2px}
+p.sub{margin:0 0 21px;font-size:13px;opacity:.62}
+label{display:block;font-size:12px;opacity:.68;margin:0 0 5px}
+input{width:100%;padding:11px 12px;border:1px solid #e5e3dc;border-radius:9px;
+ font:inherit;font-size:14px;background:#faf9f6;margin:0 0 15px}
+input:focus{outline:2px solid #0d8ba3;outline-offset:1px}
+button{width:100%;padding:12px;border:0;border-radius:9px;
+ background:linear-gradient(140deg,#0d8ba3,#6845c0);color:#fff;
+ font:600 14px sans-serif;cursor:pointer}
+button[disabled]{opacity:.45;cursor:not-allowed}
+.msg{font-size:13px;padding:10px 12px;border-radius:9px;margin:0 0 17px;
+ background:rgba(196,47,73,.10);color:#c42f49}
+.foot{margin:17px 0 0;font-size:11.5px;opacity:.5;line-height:1.5}
+"""
+
+
+def login_page(note: str = "", locked_seconds: int = 0,
+               configured: bool = True) -> str:
+    """Deliberately says nothing useful to someone who is not UJ.
+
+    No hint about whether the user name was the part that was wrong, no
+    product detail, no version. Someone who lands here by scanning for
+    open dashboards should learn nothing except that there is a door.
+    """
+    if not configured:
+        note = ("This page has no sign-in configured, so nobody can get "
+                "in. Set SENDER_USER and SENDER_PASSWORD_HASH and deploy "
+                "again.")
+    locked = locked_seconds > 0
+    if locked:
+        mins = max(1, (locked_seconds + 59) // 60)
+        note = (f"Too many attempts. Try again in {mins} "
+                f"minute{'s' if mins != 1 else ''}.")
+    msg = f'<div class=msg>{E(note)}</div>' if note else ""
+    off = " disabled" if (locked or not configured) else ""
+    return (
+        "<!DOCTYPE html><html lang=en><head><meta charset=utf-8>"
+        "<meta name=viewport content=\"width=device-width,initial-scale=1\">"
+        "<title>Sign in</title><meta name=robots content=\"noindex,nofollow\">"
+        f"<style>{LOGIN_CSS}</style></head><body>"
+        "<form class=box method=post action=\"/login\">"
+        "<div class=mark>SND</div>"
+        "<h1>Sign in</h1>"
+        "<p class=sub>This page can send email. It asks every 24 hours.</p>"
+        f"{msg}"
+        "<label for=u>User name</label>"
+        "<input id=u name=username autocomplete=username autofocus"
+        f" spellcheck=false autocapitalize=off{off}>"
+        "<label for=p>Password</label>"
+        "<input id=p name=password type=password"
+        f" autocomplete=current-password{off}>"
+        f"<button type=submit{off}>Sign in</button>"
+        "<p class=foot>Sessions last 24 hours. Repeated wrong attempts "
+        "lock this address out for a quarter of an hour.</p>"
+        "</form></body></html>")

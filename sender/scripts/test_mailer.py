@@ -53,7 +53,8 @@ CFG = {
     "smtp": {"host": "mail.privateemail.com", "port": 587},
     "senders": {"roxy": {"domain": "roxyapples.com", "mailbox": "hello",
                          "fromName": "UJ", "passwordEnv": "SMTP_PASSWORD_ROXY",
-                         "dailyCap": 3, "hourlyLimit": 100}},
+                         "dailyCap": 3, "hourlyLimit": 100,
+                         "message": "intro"}},
 }
 IDS = sc.identities(CFG)
 WHO = IDS["roxy"]

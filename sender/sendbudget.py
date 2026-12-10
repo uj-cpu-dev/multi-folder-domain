@@ -54,6 +54,8 @@ sending on a Sunday night in July.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sqlite3
 import threading
@@ -269,7 +271,11 @@ class Budget:
                   created_ts integer not null default 0,
                   local_day  text not null,
                   message_id text,
-                  error      text
+                  error      text,
+                  -- 'run' is a message to someone on a list. 'test' is a
+                  -- copy to one of our own addresses. They are counted
+                  -- the same way and limited differently.
+                  kind       text not null default 'run'
                 );
 
                 -- Anyone who asked not to hear from us. Checked before
@@ -279,7 +285,76 @@ class Budget:
                   added_at text not null,
                   reason   text
                 );
-                """
+                
+                -- A saved message. Editing one is a button on the page,
+                -- not a deploy, so these live here rather than in git.
+                create table if not exists drafts (
+                  name       text primary key,
+                  subject    text not null,
+                  html       text not null,
+                  updated_at text not null
+                );
+
+                -- An uploaded list. 'columns' is the JSON header row, so
+                -- a filter built later knows what it may filter on.
+                create table if not exists lists (
+                  id         integer primary key autoincrement,
+                  name       text not null unique,
+                  source     text,
+                  columns    text not null default '[]',
+                  created_at text not null
+                );
+
+                -- One row per address, carrying the rest of its CSV row.
+                create table if not exists list_members (
+                  list_id  integer not null,
+                  address  text not null,
+                  row      text not null default '{}',
+                  role     integer not null default 0,
+                  primary key (list_id, address)
+                );
+
+                -- A test copy that actually went out. Arming checks for
+                -- one of these against the exact text being armed.
+                create table if not exists tested (
+                  sender      text not null,
+                  fingerprint text not null,
+                  sent_at     text not null,
+                  primary key (sender, fingerprint)
+                );
+
+                -- A logged-in browser. The token itself is NOT here —
+                -- only its SHA-256 — so a copy of this file is not a set
+                -- of working sessions.
+                create table if not exists sessions (
+                  fp         text primary key,
+                  created_ts integer not null,
+                  expires_ts integer not null
+                );
+
+                -- Failed logins, for the lockout. Successes are written
+                -- too so the page can say when you last got in.
+                create table if not exists logins (
+                  id   integer primary key autoincrement,
+                  ip   text not null,
+                  at   integer not null,
+                  ok   integer not null
+                );
+
+                -- THE GATE. No row here for a sender and a day means
+                -- that sender sends nothing that day. Not a setting that
+                -- could be left on by accident — the absence of a row is
+                -- the absence of anything to send.
+                create table if not exists armed (
+                  sender    text not null,
+                  local_day text not null,
+                  subject   text not null,
+                  html      text not null,
+                  list_id   integer,
+                  armed_at  text not null,
+                  primary key (sender, local_day)
+                );
+"""
             )
 
             # 2. columns an older file may not have. 0 means "long ago",
@@ -290,6 +365,10 @@ class Budget:
                 self._db.execute(
                     "alter table send_log"
                     " add column created_ts integer not null default 0")
+            if "kind" not in cols:
+                self._db.execute(
+                    "alter table send_log"
+                    " add column kind text not null default 'run'")
 
             # 3. indexes, now that every column they name exists
             self._db.executescript(
@@ -305,9 +384,12 @@ class Budget:
 
                 -- Partial, so a failed attempt frees the address to be
                 -- tried again today while leaving the failure on record.
-                create unique index if not exists send_log_once
+                -- Superseded: it did not know about test copies, and so
+                -- allowed only one of them per address per day.
+                drop index if exists send_log_once;
+                create unique index if not exists send_log_once_run
                   on send_log (sender, recipient, local_day)
-                  where status <> 'failed';
+                  where status <> 'failed' and kind = 'run';
                 """
             )
 
@@ -365,7 +447,8 @@ class Budget:
 
     # ── the claim ────────────────────────────────────────────────────
 
-    def claim(self, sender: str, recipient: str, now: datetime) -> Claim:
+    def claim(self, sender: str, recipient: str, now: datetime,
+              test_copy: bool = False) -> Claim:
         """The only place a send is authorised.
 
         Everything is decided inside one IMMEDIATE transaction, so two
@@ -399,9 +482,19 @@ class Budget:
 
         # The clock. Asked through window_state so the status page and this
         # cannot disagree — see the note on that method.
-        allowed, why, detail = self.window_state(now)
-        if not allowed:
-            return Claim(False, why, detail=detail)
+        #
+        # One exception, and only one: a test copy to an address the
+        # config already names. The window exists so strangers are not
+        # written to at odd hours; it has no business making someone wait
+        # until Monday morning to look at their own message. Every other
+        # check still applies, the cap included, and the bypass is gated
+        # on the recipient being in testRecipients — so a caller passing
+        # test_copy=True for a stranger gets the window back.
+        own = test_copy and recipient in self.cfg["testRecipients"]
+        if not own:
+            allowed, why, detail = self.window_state(now)
+            if not allowed:
+                return Claim(False, why, detail=detail)
 
         local = now.astimezone(self.tz)
         day = local.strftime("%Y-%m-%d")
@@ -462,7 +555,7 @@ class Budget:
                 # Not twice in a week, from any domain. The same-day index
                 # below would not stop Monday-Tuesday-Wednesday-Thursday to
                 # the same person, which is how a list gets burned.
-                cooldown = self.cfg["cooldownDays"]
+                cooldown = 0 if own else self.cfg["cooldownDays"]
                 if cooldown > 0:
                     seen = self._db.execute(
                         "select created_at from send_log"
@@ -482,10 +575,12 @@ class Budget:
                 # server.
                 cur = self._db.execute(
                     "insert into send_log"
-                    " (sender, recipient, status, created_at, created_ts, local_day)"
-                    " values (?, ?, 'sending', ?, ?, ?)",
+                    " (sender, recipient, status, created_at, created_ts,"
+                    "  local_day, kind)"
+                    " values (?, ?, 'sending', ?, ?, ?, ?)",
                     (sender, recipient,
-                     now.astimezone(timezone.utc).isoformat(), now_ts, day),
+                     now.astimezone(timezone.utc).isoformat(), now_ts, day,
+                     "test" if own else "run"),
                 )
                 self._db.commit()
                 return Claim(True, OK, id=int(cur.lastrowid))
@@ -663,6 +758,320 @@ class Budget:
     def suppressed_count(self) -> int:
         with self._lock:
             return int(self._db.execute("select count(*) from suppressed").fetchone()[0])
+
+    # ------------------------------------------------------------ drafts
+
+    def save_draft(self, name: str, subject: str, html: str) -> None:
+        name = (name or "").strip()
+        if not name:
+            raise ConfigError("a draft needs a name.")
+        with self._lock, self._db:
+            self._db.execute(
+                "insert into drafts (name, subject, html, updated_at)"
+                " values (?, ?, ?, ?)"
+                " on conflict(name) do update set"
+                "   subject = excluded.subject, html = excluded.html,"
+                "   updated_at = excluded.updated_at",
+                (name, subject or "", html or "",
+                 datetime.now(timezone.utc).isoformat()))
+
+    def drafts(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "select name, subject, html, updated_at from drafts"
+                " order by updated_at desc").fetchall()
+        return [{"name": r[0], "subject": r[1], "html": r[2],
+                 "updated_at": r[3]} for r in rows]
+
+    def draft(self, name: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._db.execute(
+                "select name, subject, html, updated_at from drafts"
+                " where name = ?", ((name or "").strip(),)).fetchone()
+        return None if r is None else {"name": r[0], "subject": r[1],
+                                       "html": r[2], "updated_at": r[3]}
+
+    def delete_draft(self, name: str) -> bool:
+        with self._lock, self._db:
+            cur = self._db.execute("delete from drafts where name = ?",
+                                   ((name or "").strip(),))
+        return cur.rowcount > 0
+
+    # ------------------------------------------------------------- lists
+
+    def create_list(self, name: str, source: str, columns, members) -> int:
+        """members: an iterable of (address, row dict, is_role)."""
+        name = (name or "").strip()
+        if not name:
+            raise ConfigError("a list needs a name.")
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "insert into lists (name, source, columns, created_at)"
+                " values (?, ?, ?, ?)"
+                " on conflict(name) do update set"
+                "   source = excluded.source, columns = excluded.columns,"
+                "   created_at = excluded.created_at",
+                (name, source or "", json.dumps(list(columns)),
+                 datetime.now(timezone.utc).isoformat()))
+            row = self._db.execute("select id from lists where name = ?",
+                                   (name,)).fetchone()
+            list_id = int(row[0])
+            # Replacing a list by the same name replaces its members too,
+            # otherwise a re-upload silently merges two different files.
+            self._db.execute("delete from list_members where list_id = ?",
+                             (list_id,))
+            self._db.executemany(
+                "insert or ignore into list_members"
+                " (list_id, address, row, role) values (?, ?, ?, ?)",
+                [(list_id, a, json.dumps(r), 1 if role else 0)
+                 for a, r, role in members])
+        return list_id
+
+    def lists(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute(
+                "select l.id, l.name, l.source, l.columns, l.created_at,"
+                "       count(m.address),"
+                "       sum(case when m.role = 0 then 1 else 0 end)"
+                "  from lists l left join list_members m on m.list_id = l.id"
+                " group by l.id order by l.created_at desc").fetchall()
+        out = []
+        for r in rows:
+            try:
+                cols = tuple(json.loads(r[3]))
+            except (ValueError, TypeError):
+                cols = ()
+            out.append({"id": int(r[0]), "name": r[1], "source": r[2],
+                        "columns": cols, "created_at": r[4],
+                        "total": int(r[5] or 0), "usable": int(r[6] or 0)})
+        return out
+
+    def delete_list(self, list_id: int) -> bool:
+        with self._lock, self._db:
+            self._db.execute("delete from list_members where list_id = ?",
+                             (int(list_id),))
+            cur = self._db.execute("delete from lists where id = ?",
+                                   (int(list_id),))
+        return cur.rowcount > 0
+
+    # --------------------------------------------------------- the gate
+
+    @staticmethod
+    def fingerprint(subject: str, html: str) -> str:
+        """Identifies the exact text, so editing after a test re-locks it.
+
+        This is the whole point of testing: if the fingerprint did not
+        change when the message changed, you could test one message and
+        arm a different one.
+        """
+        body = (subject or "") + "\n\x00\n" + (html or "")
+        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    def record_test(self, sender: str, subject: str, html: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "insert or replace into tested"
+                " (sender, fingerprint, sent_at) values (?, ?, ?)",
+                (sender, self.fingerprint(subject, html),
+                 datetime.now(timezone.utc).isoformat()))
+
+    def tested(self, sender: str, subject: str, html: str) -> str | None:
+        with self._lock:
+            r = self._db.execute(
+                "select sent_at from tested"
+                " where sender = ? and fingerprint = ?",
+                (sender, self.fingerprint(subject, html))).fetchone()
+        return None if r is None else r[0]
+
+    def arm(self, sender: str, now: datetime, subject: str, html: str,
+            list_id: int | None) -> None:
+        """Commit a message to a day. Refuses what has not been tested."""
+        if not (subject or "").strip():
+            raise ConfigError("a message needs a subject.")
+        if not (html or "").strip():
+            raise ConfigError("a message needs a body.")
+        if self.tested(sender, subject, html) is None:
+            raise ConfigError(
+                "that exact message has not been sent as a test copy yet. "
+                "Send one, look at it, then arm.")
+        day = now.astimezone(self.tz).strftime("%Y-%m-%d")
+        with self._lock, self._db:
+            self._db.execute(
+                "insert into armed"
+                " (sender, local_day, subject, html, list_id, armed_at)"
+                " values (?, ?, ?, ?, ?, ?)"
+                " on conflict(sender, local_day) do update set"
+                "   subject = excluded.subject, html = excluded.html,"
+                "   list_id = excluded.list_id, armed_at = excluded.armed_at",
+                (sender, day, subject, html,
+                 None if list_id is None else int(list_id),
+                 now.astimezone(timezone.utc).isoformat()))
+
+    def armed(self, sender: str, now: datetime) -> dict[str, Any] | None:
+        """What this sender is committed to today, or None.
+
+        None is the answer that matters: it is what makes an unattended
+        run send nothing.
+        """
+        day = now.astimezone(self.tz).strftime("%Y-%m-%d")
+        with self._lock:
+            r = self._db.execute(
+                "select subject, html, list_id, armed_at from armed"
+                " where sender = ? and local_day = ?",
+                (sender, day)).fetchone()
+        if r is None:
+            return None
+        return {"subject": r[0], "html": r[1],
+                "list_id": None if r[2] is None else int(r[2]),
+                "armed_at": r[3], "day": day}
+
+    def disarm(self, sender: str, now: datetime) -> bool:
+        day = now.astimezone(self.tz).strftime("%Y-%m-%d")
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "delete from armed where sender = ? and local_day = ?",
+                (sender, day))
+        return cur.rowcount > 0
+
+    def next_recipient(self, sender: str, now: datetime) -> dict | None:
+        """The next address the armed list offers, or None.
+
+        Only ever called after armed() returned something. Skips role
+        addresses, anyone suppressed, and anyone inside the cooldown —
+        claim() checks those too, so this is about not wasting the pass
+        rather than about safety.
+        """
+        info = self.armed(sender, now)
+        if info is None or info["list_id"] is None:
+            return None
+        cutoff = int(now.timestamp()) - self.cfg["cooldownDays"] * 86400
+        with self._lock:
+            r = self._db.execute(
+                "select m.address, m.row from list_members m"
+                " where m.list_id = ? and m.role = 0"
+                "   and m.address not in (select address from suppressed)"
+                "   and not exists ("
+                "     select 1 from send_log s where s.recipient = m.address"
+                "       and s.status <> 'failed' and s.created_ts > ?)"
+                " order by m.rowid limit 1",
+                (info["list_id"], cutoff)).fetchone()
+        if r is None:
+            return None
+        try:
+            row = json.loads(r[1])
+        except (ValueError, TypeError):
+            row = {}
+        return {"address": r[0], "row": row}
+
+    def remaining(self, sender: str, now: datetime) -> int:
+        """How many of the armed list have not been reached yet."""
+        info = self.armed(sender, now)
+        if info is None or info["list_id"] is None:
+            return 0
+        cutoff = int(now.timestamp()) - self.cfg["cooldownDays"] * 86400
+        with self._lock:
+            r = self._db.execute(
+                "select count(*) from list_members m"
+                " where m.list_id = ? and m.role = 0"
+                "   and m.address not in (select address from suppressed)"
+                "   and not exists ("
+                "     select 1 from send_log s where s.recipient = m.address"
+                "       and s.status <> 'failed' and s.created_ts > ?)",
+                (info["list_id"], cutoff)).fetchone()
+        return int(r[0] or 0)
+
+    def ready_count(self, list_id, now: datetime) -> int:
+        """How many a list would send to right now.
+
+        Separate from remaining(), which answers the same question about
+        whatever is armed. Before anything is armed there is no armed
+        list, and showing 0 there would say the list was empty when it
+        is not.
+        """
+        if list_id in (None, ""):
+            return 0
+        try:
+            list_id = int(list_id)
+        except (TypeError, ValueError):
+            return 0
+        cutoff = int(now.timestamp()) - self.cfg["cooldownDays"] * 86400
+        with self._lock:
+            r = self._db.execute(
+                "select count(*) from list_members m"
+                " where m.list_id = ? and m.role = 0"
+                "   and m.address not in (select address from suppressed)"
+                "   and not exists ("
+                "     select 1 from send_log s where s.recipient = m.address"
+                "       and s.status <> 'failed' and s.created_ts > ?)",
+                (list_id, cutoff)).fetchone()
+        return int(r[0] or 0)
+
+    # ----------------------------------------------------------- login
+
+    def start_session(self, fp: str, now_ts: int, hours: int) -> None:
+        with self._lock, self._db:
+            self._db.execute("delete from sessions where expires_ts <= ?",
+                             (int(now_ts),))
+            self._db.execute(
+                "insert or replace into sessions"
+                " (fp, created_ts, expires_ts) values (?, ?, ?)",
+                (fp, int(now_ts), int(now_ts) + int(hours) * 3600))
+
+    def session_live(self, fp: str, now_ts: int) -> bool:
+        if not fp:
+            return False
+        with self._lock:
+            r = self._db.execute(
+                "select 1 from sessions where fp = ? and expires_ts > ?",
+                (fp, int(now_ts))).fetchone()
+        return r is not None
+
+    def end_session(self, fp: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("delete from sessions where fp = ?", (fp,))
+
+    def end_all_sessions(self) -> int:
+        """Used when the password changes: every browser is logged out."""
+        with self._lock, self._db:
+            cur = self._db.execute("delete from sessions")
+        return cur.rowcount
+
+    def record_login(self, ip: str, ok: bool, now_ts: int) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "insert into logins (ip, at, ok) values (?, ?, ?)",
+                (ip or "unknown", int(now_ts), 1 if ok else 0))
+            # Keep a week. This is a lockout counter, not an audit log.
+            self._db.execute("delete from logins where at < ?",
+                             (int(now_ts) - 7 * 86400,))
+
+    def recent_failures(self, ip: str, now_ts: int,
+                        window_minutes: int) -> int:
+        """Failures since the last success, inside the window.
+
+        Counting since the last success matters: without it, five wrong
+        attempts spread over a week would lock out the real person who
+        has been getting in fine the whole time.
+        """
+        cutoff = int(now_ts) - window_minutes * 60
+        with self._lock:
+            last_ok = self._db.execute(
+                "select max(at) from logins where ip = ? and ok = 1",
+                (ip or "unknown",)).fetchone()[0] or 0
+            r = self._db.execute(
+                "select count(*) from logins"
+                " where ip = ? and ok = 0 and at > ? and at > ?",
+                (ip or "unknown", cutoff, last_ok)).fetchone()
+        return int(r[0] or 0)
+
+    def contacted_since(self, address: str, cutoff_ts: int) -> bool:
+        """Has this address been written to since cutoff_ts?"""
+        with self._lock:
+            r = self._db.execute(
+                "select 1 from send_log where recipient = ?"
+                "   and status <> 'failed' and created_ts > ? limit 1",
+                ((address or "").strip().lower(), int(cutoff_ts))).fetchone()
+        return r is not None
 
     def close(self) -> None:
         with self._lock:

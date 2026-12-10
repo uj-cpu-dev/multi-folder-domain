@@ -1,0 +1,367 @@
+"""The whole flow through the real HTTP server, with no mailer.
+
+Everything below talks to the actual handler over a real socket, so the
+form names, the routes and the page states are tested as a person would
+hit them rather than as functions. The mailer is replaced, because the
+point is the gate and not SMTP.
+
+The test that matters: post Arm without having tested, and check both
+that it is refused AND that the page said it would be. A page whose
+button disagrees with the server is how someone ends up believing they
+armed something they did not.
+
+    python3 scripts/test_app_flow.py
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SENDER = os.path.dirname(HERE)
+sys.path.insert(0, SENDER)
+
+DATA = tempfile.mkdtemp()
+os.environ["DATA_DIR"] = DATA
+os.environ["SMTP_PASSWORD_MAIL"] = "x"
+os.environ["RUNNER"] = "off"
+os.environ["SENDER_USER"] = "testuser12345x"
+import hashlib as _h, secrets as _s
+_salt = _s.token_bytes(16)
+_key = _h.scrypt(b"a-long-enough-password", salt=_salt, n=2**14, r=8,
+                 p=1, dklen=32)
+os.environ["SENDER_PASSWORD_HASH"] = (
+    f"scrypt$16384$8$1${_salt.hex()}${_key.hex()}")
+PASSWORD = "a-long-enough-password"
+os.environ["SENDER_CONFIG"] = os.path.join(SENDER, "sender.json")
+os.environ.setdefault("BUCKET", "")
+
+try:
+    import app                                                # noqa: E402
+except ModuleNotFoundError as exc:                            # pragma: no cover
+    # boto3 lives in the image, not necessarily on a laptop. Skipping
+    # loudly beats dying: a run that says why it skipped is a run that
+    # gets fixed, and a traceback in the middle of ten green suites just
+    # looks like the suite is broken.
+    print(f"\n  skipped: {exc}. This suite needs the app's runtime "
+          "dependencies.\n  pip install boto3 dnspython\n")
+    print("0 passed, 0 failed (skipped)")
+    sys.exit(0)
+import mailer                                                 # noqa: E402
+
+PASS = FAIL = 0
+SENT = []
+
+
+def ok(name, cond, extra=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  \033[32m✓\033[0m {name}")
+    else:
+        FAIL += 1
+        print(f"  \033[31m✗ {name}\033[0m" + (f"  — {extra}" if extra else ""))
+
+
+class FakeMailer:
+    def __init__(self, ledger, *a, **k):
+        self.ledger = ledger
+
+    def send_one(self, sender, recipient, message, now, test_copy=False):
+        claim = self.ledger.claim(sender, recipient, now, test_copy)
+        if not claim.allowed:
+            return mailer.Result(False, claim.reason, claim.detail)
+        self.ledger.mark_sent(claim.id, "<test@x>")
+        SENT.append((sender, recipient, message))
+        return mailer.Result(True, "ok", message_id="<test@x>",
+                             claim_id=claim.id)
+
+
+app.mailer.Mailer = FakeMailer
+app.check_bucket = lambda: (True, "", "")
+
+
+class FakeGate:
+    def check(self, domain):
+        class C:
+            ready = True
+            dkim_selector = "default"
+
+            def summary(self):
+                return "all present"
+        return C()
+
+
+app.domain_gate = lambda: FakeGate()
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+PORT = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+COOKIE = {"v": ""}
+
+
+def get(path="/", cookie=True):
+    req = urllib.request.Request(BASE + path)
+    if cookie and COOKIE["v"]:
+        req.add_header("Cookie", COOKIE["v"])
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+
+
+def post(path, fields, cookie=True, follow=True):
+    data = urllib.parse.urlencode(fields).encode()
+    req = urllib.request.Request(BASE + path, data=data, method="POST")
+    if cookie and COOKIE["v"]:
+        req.add_header("Cookie", COOKIE["v"])
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener() if follow else \
+        urllib.request.build_opener(NoRedirect)
+    try:
+        with opener.open(req, timeout=10) as r:
+            set_cookie = r.headers.get("Set-Cookie", "")
+            if set_cookie:
+                COOKIE["v"] = set_cookie.split(";")[0]
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        set_cookie = e.headers.get("Set-Cookie", "") if e.headers else ""
+        if set_cookie:
+            COOKIE["v"] = set_cookie.split(";")[0]
+        return e.code, e.read().decode("utf-8", "replace")
+
+
+print("\n\033[1mTHE DOOR IS SHUT BEFORE ANYTHING ELSE\033[0m")
+status, page = get("/", cookie=False)
+ok("signed out, the dashboard is not served", "Sign in" in page, page[:90])
+ok("and nothing from it leaks", "Compose" not in page and
+   "mail-activity" not in page, page[:140])
+ok("but it answers 200 so the healthcheck still passes", status == 200,
+   str(status))
+status, page = get("/?tab=messages", cookie=False)
+ok("a deep link is no way round it", "Sign in" in page)
+status, page = post("/compose", {"do": "arm"}, cookie=False)
+ok("a POST signed out is refused outright", status == 403, str(status))
+status, body = get("/health", cookie=False)
+ok("health still answers for the healthcheck", status in (200, 503))
+ok("but says nothing about the senders",
+   "mail-activity" not in body and "bucket" not in body, body[:120])
+
+print("\n\033[1mSIGNING IN\033[0m")
+status, page = post("/login", {"username": "testuser12345x",
+                               "password": "wrong-password-here"},
+                    cookie=False)
+ok("a wrong password does not get in", "did not match" in page, page[:90])
+ok("and does not say which half was wrong",
+   "password" not in page.lower().split("did not match")[0][-200:].replace(
+       "current-password", "").replace("autocomplete", ""),
+   "the message must not confirm the user name")
+status, page = post("/login", {"username": "wronguser",
+                               "password": PASSWORD}, cookie=False)
+ok("a wrong user name does not get in", "did not match" in page)
+status, page = post("/login", {"username": "testuser12345x",
+                               "password": PASSWORD}, cookie=False,
+                    follow=False)
+ok("the right pair redirects", status == 303, str(status))
+ok("and sets a cookie", COOKIE["v"].startswith("sender_session="),
+   COOKIE["v"][:40])
+status, page = get("/")
+ok("now the dashboard is served", "Compose" in page, page[:90])
+
+
+ledger = app.budget()[0]
+SENDER_NAME = sorted(app._ids)[0]
+TO = sorted(ledger.cfg["testRecipients"])[0]
+SUBJ = "Quick question about work in {{town}}"
+BODY = "<p>Hello there, we cover {{town}}.</p>"
+
+print("\n\033[1mTHE PAGE LOADS\033[0m")
+status, page = get("/")
+ok("the dashboard renders", status == 200, str(status))
+ok("the nav says Compose, not Messages",
+   ">Compose<" in page and ">Messages<" not in page)
+import re as _re
+nav = _re.findall(r'class=navitem[^>]*>.*?</a>|<button[^>]*data-go[^>]*>.*?'
+                  r'</button>', page)
+ok("the Send tab is gone from the sidebar",
+   not any(">Send<" in n for n in nav),
+   str([n[:60] for n in nav if ">Send<" in n]))
+status, body = get("/health")
+ok("health still answers", status in (200, 503) and json.loads(body))
+
+print("\n\033[1mA LIST GOES IN\033[0m")
+lid = ledger.create_list("vendors", "v.csv", ("email", "town"),
+                         [("a@x.com", {"town": "Hull"}, False),
+                          ("b@x.com", {"town": "Hull"}, False)])
+status, page = get("/?tab=messages")
+ok("compose shows the list", "vendors" in page, str(status))
+ok("and offers its columns as fields", 'data-field="town"' in page, "")
+
+print("\n\033[1mARM IS REFUSED BEFORE A TEST\033[0m")
+status, page = post("/compose", {"do": "arm", "sender": SENDER_NAME,
+                                 "subject": SUBJ, "html": BODY,
+                                 "list_id": str(lid)})
+ok("the server refuses", status == 400, str(status))
+ok("and says why", "test copy" in page, "")
+ok("nothing is armed",
+   ledger.armed(SENDER_NAME, datetime.now(timezone.utc)) is None)
+ok("the page also showed the button locked",
+   "disabled" in page and "Locked until" in page)
+
+print("\n\033[1mSAVING A DRAFT\033[0m")
+status, page = post("/compose", {"do": "save", "sender": SENDER_NAME,
+                                 "subject": SUBJ, "html": BODY})
+ok("it saves", status == 200 and ledger.draft(SUBJ[:60]) is not None)
+ok("and says so", "Saved as" in page)
+status, page = get("/?draft=" + urllib.parse.quote(SUBJ[:60]))
+ok("loading it fills the editor", "we cover" in page)
+status, page = get("/?draft=nope")
+ok("a draft that is not there says so", "no draft called" in page)
+
+print("\n\033[1mTHE TEST COPY\033[0m")
+before = len(SENT)
+status, page = post("/compose", {"do": "test", "sender": SENDER_NAME,
+                                 "subject": SUBJ, "html": BODY,
+                                 "list_id": str(lid)})
+ok("one test goes out", len(SENT) == before + 1, str(status))
+ok("to the configured test address", SENT[-1][1] == TO)
+ok("with the field shown as a placeholder",
+   "[town]" in SENT[-1][2].subject, SENT[-1][2].subject)
+ok("and both parts filled",
+   bool(SENT[-1][2].text) and bool(SENT[-1][2].html))
+ok("nothing unmerged went out",
+   "{{" not in SENT[-1][2].text + SENT[-1][2].html)
+ok("the page unlocks arming", "Locked until" not in page, "")
+
+print("\n\033[1mNOW IT ARMS\033[0m")
+status, page = post("/compose", {"do": "arm", "sender": SENDER_NAME,
+                                 "subject": SUBJ, "html": BODY,
+                                 "list_id": str(lid)})
+armed = ledger.armed(SENDER_NAME, datetime.now(timezone.utc))
+ok("it is armed", status == 200 and armed is not None, str(status))
+ok("against the right list", armed and armed["list_id"] == lid)
+ok("the page becomes a receipt", "Armed for" in page)
+ok("and stops being an editor", "contenteditable" not in page)
+
+print("\n\033[1mEDITING AFTER THE TEST RE-LOCKS IT\033[0m")
+ledger.disarm(SENDER_NAME, datetime.now(timezone.utc))
+status, page = post("/compose", {"do": "arm", "sender": SENDER_NAME,
+                                 "subject": SUBJ,
+                                 "html": BODY + "<p>one more line</p>",
+                                 "list_id": str(lid)})
+ok("the edited message will not arm", status == 400, str(status))
+ok("nothing is armed",
+   ledger.armed(SENDER_NAME, datetime.now(timezone.utc)) is None)
+
+print("\n\033[1mCANCELLING\033[0m")
+post("/compose", {"do": "test", "sender": SENDER_NAME, "subject": SUBJ,
+                  "html": BODY, "list_id": str(lid)})
+post("/compose", {"do": "arm", "sender": SENDER_NAME, "subject": SUBJ,
+                  "html": BODY, "list_id": str(lid)})
+ok("armed again",
+   ledger.armed(SENDER_NAME, datetime.now(timezone.utc)) is not None)
+status, page = post("/disarm", {"sender": SENDER_NAME})
+ok("cancel works",
+   ledger.armed(SENDER_NAME, datetime.now(timezone.utc)) is None)
+ok("and the editor comes back", "contenteditable" in page)
+
+print("\n\033[1mA PASTE IS CLEANED ON THE WAY IN\033[0m")
+nasty = ('<p class=MsoNormal onclick="bad()">Hello</p>'
+         '<script>steal()</script>')
+status, page = post("/compose", {"do": "save", "sender": SENDER_NAME,
+                                 "subject": "paste test", "html": nasty})
+saved = ledger.draft("paste test")
+ok("the script is gone", "steal" not in saved["html"], saved["html"])
+ok("the handler is gone", "onclick" not in saved["html"], saved["html"])
+ok("the words are kept", "Hello" in saved["html"], saved["html"])
+ok("and the page says what it removed", "Cleaned out of the paste" in page)
+
+print("\n\033[1mUPLOADING A CSV\033[0m")
+csv = (b"company,town,Contact\r\n"
+       b"Acme,Hull,sam@up.com\r\n"
+       b"Beta,York,\"ring or email pat@up.com\"\r\n"
+       b"Gamma,Hull,noreply@up.com\r\n"
+       b"Delta,Hull,sam@up.com\r\n")
+boundary = "----test"
+parts = []
+parts.append(f"--{boundary}\r\nContent-Disposition: form-data; "
+             'name="name"\r\n\r\nuploaded\r\n')
+parts.append(f"--{boundary}\r\nContent-Disposition: form-data; "
+             'name="file"; filename="v.csv"\r\n'
+             "Content-Type: text/csv\r\n\r\n")
+blob = ("".join(parts)).encode() + csv + f"\r\n--{boundary}--\r\n".encode()
+req = urllib.request.Request(
+    BASE + "/upload", data=blob, method="POST",
+    headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+             "Cookie": COOKIE["v"]})
+with urllib.request.urlopen(req, timeout=10) as r:
+    page = r.read().decode("utf-8", "replace")
+names = {entry["name"] for entry in ledger.lists()}
+ok("the list is stored under the name given", "uploaded" in names, str(names))
+got = [e for e in ledger.lists() if e["name"] == "uploaded"][0]
+ok("it found the address in the notes column", got["total"] == 3, str(got))
+ok("the duplicate was dropped", got["total"] == 3)
+ok("the role address is held", got["usable"] == 2, str(got))
+ok("the columns were kept",
+   got["columns"] == ("company", "town", "Contact"), str(got["columns"]))
+ok("the report is shown", "ready to send" in page)
+ok("and it names the column the addresses were in", "Contact" in page)
+
+print("\n\033[1mDELETING A LIST\033[0m")
+status, page = post("/list-delete", {"id": str(got["id"])})
+ok("it goes", "uploaded" not in {e["name"] for e in ledger.lists()})
+
+print("\n\033[1mBAD INPUT DOES NOT CRASH IT\033[0m")
+for fields in ({"do": "arm"}, {"do": "test"}, {"do": "save"},
+               {"do": "nonsense"}, {},
+               {"do": "arm", "sender": "ghost", "subject": "x",
+                "html": "<p>y</p>", "list_id": "999999"},
+               {"do": "arm", "sender": SENDER_NAME, "subject": "x",
+                "html": "<p>y</p>", "list_id": "not-a-number"}):
+    status, _ = post("/compose", fields)
+    ok(f"POST {fields.get('do', '(nothing)')!r} answers cleanly",
+       status in (200, 400), str(status))
+status, _ = post("/nowhere", {})
+ok("an unknown route is a 404", status == 404, str(status))
+status, _ = post("/list-delete", {"id": "abc"})
+ok("a bad list id is handled", status == 200, str(status))
+
+print("\n\033[1mSIGNING OUT\033[0m")
+status, page = post("/logout", {}, follow=False)
+ok("logout redirects", status == 303, str(status))
+ok("and clears the cookie", "Max-Age=0" in COOKIE["v"] or
+   COOKIE["v"] == "sender_session=", COOKIE["v"])
+status, page = get("/")
+ok("the dashboard is shut again", "Sign in" in page, page[:80])
+status, _ = post("/compose", {"do": "arm"})
+ok("and arming is refused", status == 403, str(status))
+
+print("\n\033[1mAN EXPIRED SESSION IS A SHUT DOOR\033[0m")
+post("/login", {"username": "testuser12345x", "password": PASSWORD},
+     follow=False)
+ok("signed in again", "Compose" in get("/")[1])
+import auth as _auth                                          # noqa: E402
+tok = COOKIE["v"].split("=", 1)[1]
+ledger.end_session(_auth.fingerprint(tok))
+ok("killing the session server-side locks the browser out",
+   "Sign in" in get("/")[1])
+ok("a made-up cookie is not a session",
+   (COOKIE.__setitem__("v", "sender_session=" + _auth.new_token()),
+    "Sign in" in get("/")[1])[1])
+
+srv.shutdown()
+print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m")
+sys.exit(1 if FAIL else 0)

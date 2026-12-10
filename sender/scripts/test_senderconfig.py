@@ -67,7 +67,8 @@ FIXED = {
     "testRecipients": ["me@example.com"],
     "senders": {"roofers": {"domain": "example.com", "mailbox": "hello",
                             "fromName": "UJ", "passwordEnv": "SMTP_PASSWORD_ROXY",
-                            "dailyCap": 10, "hourlyLimit": 100}},
+                            "dailyCap": 10, "hourlyLimit": 100,
+                            "message": "intro"}},
     "smtp": {"host": "mail.privateemail.com", "port": 587},
 }
 ADDR = "me@example.com"
@@ -415,8 +416,16 @@ def ident_fails(label, needle, **over):
     except sc.ConfigFileError as exc:
         ok(label, needle.lower() in str(exc).lower(), str(exc))
 
-for field in ("domain", "mailbox", "fromName", "passwordEnv"):
+for field in ("domain", "mailbox", "fromName", "passwordEnv", "message"):
     ident_fails(f"no '{field}'", field, **{field: None})
+
+# 'message' names a file in messages/ WITHOUT the extension. Writing
+# "intro.txt" would send the deploy looking for messages/intro.txt.txt,
+# so the config says so rather than letting it fail at startup.
+ident_fails("the .txt on the end of 'message'", "without the extension",
+            message="intro.txt")
+ok("the message name comes through",
+   sc.identities(FIXED)["roofers"].message == "intro")
 
 ident_fails("a whole address in 'domain'", "goes in 'mailbox'",
             domain="hello@roxyapples.com")

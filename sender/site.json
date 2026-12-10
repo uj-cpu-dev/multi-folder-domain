@@ -5,6 +5,8 @@
   "s3BucketName": "sender-optouts",
   "dataDir": "/data",
   "secretEnv": [
-    "SMTP_PASSWORD_*"
+    "SMTP_PASSWORD_*",
+    "SENDER_USER",
+    "SENDER_PASSWORD_HASH"
   ]
 }

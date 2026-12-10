@@ -70,6 +70,7 @@ KNOWN_KEYS = frozenset({
 # wrong until mail goes out from it.
 SENDER_KEYS = frozenset({
     "domain", "mailbox", "fromName", "passwordEnv", "dailyCap", "hourlyLimit",
+    "message",
 })
 
 # Inside the image. Overridable for tests and for running it locally.
@@ -170,6 +171,7 @@ class Identity:
     mailbox: str
     from_name: str
     password_env: str
+    message: str = ""
 
     @property
     def address(self) -> str:
@@ -234,9 +236,9 @@ def _suggest_env(base: str, domain: str) -> str:
 def _text(entry: dict, field: str, name: str) -> str:
     if field not in entry:
         raise ConfigFileError(
-            f"sender {name!r} has no {field!r}. Nothing here is guessed — a "
-            "made-up From address is a message that bounces or, worse, one "
-            "that does not."
+            f"sender {name!r} has no {field!r}. Nothing here is guessed: a "
+            "made-up value decides who gets email, from whom, or what it "
+            "says."
         )
     value = entry[field]
     if not isinstance(value, str) or not value.strip():
@@ -310,8 +312,15 @@ def identities(cfg: dict[str, Any]) -> dict[str, Identity]:
                 f"itself, and not {password_env!r}."
             )
 
+        message = _text(entry, "message", name)
+        if message.endswith(".txt"):
+            raise ConfigFileError(
+                f"'message' for sender {name!r} is the file's name without "
+                f"the extension — {message[:-4]!r}, not {message!r}.")
+
         out[name] = Identity(name=name, domain=domain, mailbox=mailbox,
-                             from_name=from_name, password_env=password_env)
+                             from_name=from_name, password_env=password_env,
+                             message=message)
 
     # Two senders on the SAME domain may share a secret — that is one
     # mailbox used under two sets of caps, which is a real thing to want.
