@@ -108,6 +108,28 @@ def toolbar(fields) -> str:
         '</div>')
 
 
+# The link editor. A browser prompt() gives one field and no way to take
+# a link off again, which is why this is markup rather than a one-liner.
+LINK_PANEL = (
+    '<div class=pop id=linkpop hidden>'
+    '<h4 id=linkhead>Link</h4>'
+    '<label for=linktext>Text</label>'
+    '<input id=linktext placeholder="what the reader sees">'
+    '<label for=linkurl>Address</label>'
+    '<input id=linkurl placeholder="https://" spellcheck=false '
+    'autocapitalize=off>'
+    '<p class=err id=linkerr hidden></p>'
+    '<div class=row>'
+    '<button type=button class="btn ghost" id=linkremove>Remove</button>'
+    '<button type=button class=btn id=linkapply>Apply</button>'
+    '</div>'
+    '<p class=hint style="font-size:11px;margin:10px 0 0">Shown as a '
+    'normal link. In the plain-text copy it becomes '
+    '<span class=mono>text (https://\u2026)</span>, so nothing is lost.'
+    '</p></div>'
+)
+
+
 def _flag(check) -> str:
     cost = f' <span class=cost>&minus;{check.cost}</span>' if check.cost \
         else ""
@@ -242,9 +264,10 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
         '<div class=subj><input name=subject aria-label=Subject '
         f'value="{E(subject, quote=True)}" placeholder="Subject line">'
         '</div>'
-        + toolbar(columns) +
+        + '<div class=edwrap>' + toolbar(columns) +
         f'<div class=ed id=editor contenteditable=true spellcheck=true>'
         f'{body or "<p><br></p>"}</div>'
+        + LINK_PANEL + '</div>'
         '<div class=acts>'
         '<button class="btn ghost" type=submit name=do value=save>'
         'Save draft</button>'
@@ -328,12 +351,14 @@ SCRIPT = """
       return;
     }
     el.addEventListener('mousedown',function(e){e.preventDefault();});
-    el.addEventListener('click',function(){
+    el.addEventListener('click',function(e){
       var c=el.dataset.cmd;
       ed.focus();
       if(c==='createLink'){
-        var u=window.prompt('Link address','https://');
-        if(u){cmd('createLink',u);}
+        // Without this the same click reaches the document listener
+        // below and shuts the panel in the frame it opened.
+        e.stopPropagation();
+        openLink();
         return;
       }
       if(c==='insertImage'){
@@ -353,6 +378,121 @@ SCRIPT = """
       el.classList.toggle('on');
     });
   });
+
+  // ---- the link panel -------------------------------------------
+  // A selection does not survive clicking into a text box, so the range
+  // is saved when the panel opens and put back when Apply is pressed.
+  var pop=document.getElementById('linkpop');
+  var txt=document.getElementById('linktext');
+  var url=document.getElementById('linkurl');
+  var err=document.getElementById('linkerr');
+  var head=document.getElementById('linkhead');
+  var rm=document.getElementById('linkremove');
+  var savedRange=null, editing=null;
+
+  function anchorAt(node){
+    while(node&&node!==ed){
+      if(node.nodeType===1&&node.tagName==='A')return node;
+      node=node.parentNode;
+    }
+    return null;
+  }
+  function saveRange(){
+    var s=window.getSelection();
+    if(s&&s.rangeCount&&ed.contains(s.anchorNode)){
+      savedRange=s.getRangeAt(0).cloneRange();
+      return savedRange;
+    }
+    savedRange=null;return null;
+  }
+  function showErr(m){err.textContent=m;err.hidden=!m;}
+  function closeLink(){pop.hidden=true;editing=null;showErr('');}
+
+  function openLink(){
+    var r=saveRange();
+    var sel=window.getSelection();
+    editing=(sel&&sel.rangeCount)?anchorAt(sel.anchorNode):null;
+    if(editing){
+      head.textContent='Edit link';
+      txt.value=editing.textContent;
+      url.value=editing.getAttribute('href')||'';
+      rm.hidden=false;
+    }else{
+      head.textContent='Link';
+      txt.value=r?String(r).trim():'';
+      url.value='https://';
+      rm.hidden=true;
+    }
+    showErr('');
+    pop.hidden=false;
+    url.focus();
+    url.select();
+  }
+
+  function validUrl(v){
+    var x=v.trim().toLowerCase();
+    return (x.indexOf('https://')===0||x.indexOf('http://')===0||
+            x.indexOf('mailto:')===0)&&v.trim().length>9;
+  }
+
+  function applyLink(){
+    var u=url.value.trim(), t=txt.value.trim();
+    if(!validUrl(u)){
+      showErr('Needs to start with https:// or mailto: — '+
+              'anything else is stripped before sending.');
+      url.focus();return;
+    }
+    if(!t){t=u;}
+    if(editing){
+      editing.setAttribute('href',u);
+      editing.textContent=t;
+      closeLink();ed.focus();return;
+    }
+    ed.focus();
+    var s=window.getSelection();
+    if(savedRange){s.removeAllRanges();s.addRange(savedRange);}
+    var r=s.rangeCount?s.getRangeAt(0):null;
+    if(!r){closeLink();return;}
+    // Built as a node rather than pasted as HTML, so a bracket or an
+    // ampersand in the text cannot become markup.
+    var a=document.createElement('a');
+    a.setAttribute('href',u);
+    a.textContent=t;
+    r.deleteContents();
+    r.insertNode(a);
+    // Put the caret after the link rather than inside it, or the next
+    // thing typed joins the link.
+    var after=document.createRange();
+    after.setStartAfter(a);after.collapse(true);
+    s.removeAllRanges();s.addRange(after);
+    closeLink();
+  }
+
+  function removeLink(){
+    if(editing&&editing.parentNode){
+      var parent=editing.parentNode;
+      while(editing.firstChild){
+        parent.insertBefore(editing.firstChild,editing);
+      }
+      parent.removeChild(editing);
+    }
+    closeLink();ed.focus();
+  }
+
+  if(pop){
+    document.getElementById('linkapply')
+      .addEventListener('click',applyLink);
+    rm.addEventListener('click',removeLink);
+    url.addEventListener('keydown',function(e){
+      if(e.key==='Enter'){e.preventDefault();applyLink();}
+      if(e.key==='Escape'){closeLink();ed.focus();}});
+    txt.addEventListener('keydown',function(e){
+      if(e.key==='Enter'){e.preventDefault();applyLink();}
+      if(e.key==='Escape'){closeLink();ed.focus();}});
+    pop.addEventListener('click',function(e){e.stopPropagation();});
+    document.addEventListener('click',function(e){
+      if(!pop.hidden&&!pop.contains(e.target)) closeLink();});
+  }
 
   var fb=document.getElementById('fieldbtn');
   var fm=document.getElementById('fldmenu');
@@ -451,6 +591,24 @@ CSS = """
  padding:11px 17px;font:600 13.5px sans-serif;cursor:pointer}
 .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .btn[disabled]{opacity:.42;cursor:not-allowed}
+.edwrap{position:relative}
+.pop{position:absolute;top:46px;right:8px;width:280px;z-index:8;
+ background:var(--card);border:1px solid var(--line);border-radius:10px;
+ box-shadow:0 14px 34px rgba(0,0,0,.20);padding:13px}
+.pop[hidden]{display:none}
+@media(max-width:620px){.pop{position:static;width:auto;margin:11px 0 0;
+ box-shadow:none}}
+.pop h4{margin:0 0 9px;font-size:12px;text-transform:uppercase;
+ letter-spacing:.08em;color:var(--soft);font-weight:600}
+.pop label{display:block;font-size:11.5px;color:var(--soft);margin:0 0 3px}
+.pop input{width:100%;box-sizing:border-box;background:var(--card-2);
+ border:1px solid var(--line);color:var(--ink);border-radius:7px;
+ padding:7px 9px;font:inherit;font-size:12.5px;margin:0 0 9px}
+.pop input:focus{outline:2px solid var(--c-send);outline-offset:1px}
+.pop .err{margin:0 0 9px;font-size:11.5px;color:var(--bad)}
+.pop .err[hidden]{display:none}
+.pop .row{display:flex;gap:7px}
+.pop .row .btn{padding:7px 13px;font-size:12.5px;flex:1}
 .scorebox{text-align:center;padding:4px 0 12px}
 .scorebox b{display:block;font-size:40px;line-height:1;letter-spacing:-1.5px}
 .scorebox .s-good{color:var(--good)}
