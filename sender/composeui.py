@@ -79,6 +79,10 @@ def toolbar(fields) -> str:
         '<span class=none>Upload a list and its columns appear here</span>'
     return (
         '<div class=tb>'
+        '<span class=modes role=group aria-label="Editing mode">'
+        '<button type=button id=modedesign class=on>Design</button>'
+        '<button type=button id=modehtml>HTML</button></span>'
+        '<i class=sep></i>'
         f'<select data-cmd=fontName title=Font style="width:84px">{opts}'
         '</select>'
         f'<select data-cmd=fontSize title=Size style="width:72px">{sizes}'
@@ -267,6 +271,8 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
         + '<div class=edwrap>' + toolbar(columns) +
         f'<div class=ed id=editor contenteditable=true spellcheck=true>'
         f'{body or "<p><br></p>"}</div>'
+        '<textarea class=src id=htmlsource spellcheck=false hidden '
+        'aria-label="HTML source"></textarea>'
         + LINK_PANEL + '</div>'
         '<div class=acts>'
         '<button class="btn ghost" type=submit name=do value=save>'
@@ -334,7 +340,7 @@ def lists_view(ledger, funnel_rows=None, note: str = "") -> str:
 
 
 # The editor's behaviour. Kept here next to the markup it drives.
-SCRIPT = """
+SCRIPT = r"""
 <script>
 (function(){
   var ed=document.getElementById('editor');
@@ -517,8 +523,54 @@ SCRIPT = """
     cmd('insertText',t);
   });
 
+  // ---- Design / HTML ---------------------------------------------
+  // Two views of one message. Whichever is in front is the truth when
+  // the form is submitted, so there is never a question of which one
+  // was sent — and the server sanitises either way, so pasting a whole
+  // template in is safe even though most of it may not survive.
+  var src=document.getElementById('htmlsource');
+  var bDesign=document.getElementById('modedesign');
+  var bHtml=document.getElementById('modehtml');
+  var toolbar=document.querySelector('.tb');
+  var sourceMode=false;
+
+  function tidy(html){
+    // Just enough line breaking to be readable. Not a formatter: it
+    // must not change what the markup means.
+    return String(html||'')
+      .replace(/></g,'>\n<')
+      .replace(/\n{2,}/g,'\n')
+      .trim();
+  }
+
+  function setMode(toSource){
+    if(toSource===sourceMode)return;
+    if(toSource){
+      src.value=tidy(ed.innerHTML);
+      ed.hidden=true;src.hidden=false;
+      bHtml.classList.add('on');bDesign.classList.remove('on');
+      toolbar.classList.add('sourcemode');
+      if(pop)pop.hidden=true;
+      src.focus();
+    }else{
+      // Straight into the editor: the browser parses it, and anything
+      // it will not accept is also something a mail client would not.
+      ed.innerHTML=src.value;
+      src.hidden=true;ed.hidden=false;
+      bDesign.classList.add('on');bHtml.classList.remove('on');
+      toolbar.classList.remove('sourcemode');
+      ed.focus();
+    }
+    sourceMode=toSource;
+  }
+
+  if(src&&bDesign&&bHtml){
+    bDesign.addEventListener('click',function(){setMode(false);});
+    bHtml.addEventListener('click',function(){setMode(true);});
+  }
+
   if(form){form.addEventListener('submit',function(){
-    field.value=ed.innerHTML;});}
+    field.value=sourceMode?src.value:ed.innerHTML;});}
 
   document.querySelectorAll('[data-draft]').forEach(function(b){
     b.addEventListener('click',function(){
@@ -592,6 +644,19 @@ CSS = """
 .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .btn[disabled]{opacity:.42;cursor:not-allowed}
 .edwrap{position:relative}
+.modes{display:inline-flex;background:var(--card);border:1px solid var(--line);
+ border-radius:7px;padding:2px;gap:2px}
+.modes button{height:23px;min-width:auto;padding:0 10px;border-radius:5px;
+ font:600 11.5px sans-serif;color:var(--soft);border:0;background:none;
+ cursor:pointer}
+.modes button.on{background:var(--c-send);color:#fff}
+.src{display:block;width:100%;box-sizing:border-box;min-height:320px;
+ max-height:520px;background:var(--card);border:1px solid var(--line);
+ border-radius:0 0 9px 9px;padding:14px 16px;color:var(--ink);
+ font:12.5px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;resize:vertical}
+.src[hidden]{display:none}
+.src:focus{outline:0;border-color:var(--c-send)}
+.tb.sourcemode > *:not(.modes):not(.sep){opacity:.35;pointer-events:none}
 .pop{position:absolute;top:46px;right:8px;width:280px;z-index:8;
  background:var(--card);border:1px solid var(--line);border-radius:10px;
  box-shadow:0 14px 34px rgba(0,0,0,.20);padding:13px}

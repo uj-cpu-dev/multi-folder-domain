@@ -154,6 +154,10 @@ class _Clean(HTMLParser):
         if self.skip:
             if tag in DROP_WHOLE:
                 self.skip += 1
+                # Named even though it is nested, because a <style>
+                # block inside <head> is the one drop that silently
+                # changes how the message looks.
+                self.dropped.add(f"<{tag}>")
             return
         if tag in DROP_WHOLE:
             self.skip = 1

@@ -107,6 +107,60 @@ const ok=(n,c,x='')=>{ c?(P++,console.log('  ok   '+n)) : (F++,console.log('  FA
   ok('awkward text cannot become markup',
      html.includes('Smith &amp; &lt;Sons&gt;'), html);
 
+  // ---- Design / HTML -------------------------------------------
+  console.log('\n  -- the HTML view --');
+  ok('it starts in Design', await p.isHidden('#htmlsource'));
+  await p.click('#modehtml');
+  ok('switching shows the source box', await p.isVisible('#htmlsource'));
+  ok('and hides the editor', await p.isHidden('#editor'));
+  let src = await p.inputValue('#htmlsource');
+  ok('the source matches what was written',
+     src.includes('example.com') && src.includes('Smith'), src.slice(0,120));
+  ok('it is broken over lines to be readable', src.includes('\n'), src);
+
+  // paste a block of HTML and switch back
+  await p.fill('#htmlsource',
+    '<p>Hello <b>there</b>,</p>\n<ul><li>roofing</li><li>guttering</li></ul>' +
+    '<p><a href="https://www.linkedin.com/in/uj">my LinkedIn</a></p>');
+  await p.click('#modedesign');
+  await p.waitForTimeout(100);
+  ok('switching back renders it', await p.isVisible('#editor'));
+  html = await p.innerHTML('#editor');
+  ok('the bold survived', html.includes('<b>there</b>'), html);
+  ok('the list rendered', html.includes('<li>roofing</li>'), html);
+  ok('the link rendered', html.includes('linkedin.com/in/uj'), html);
+  ok('it is markup, not text on screen',
+     (await p.innerText('#editor')).indexOf('<b>') === -1,
+     await p.innerText('#editor'));
+
+  // whichever view is in front is what the form sends
+  await p.click('#modehtml');
+  await p.fill('#htmlsource', '<p>typed in the source box</p>');
+  await p.evaluate(() => {
+    document.getElementById('composeform')
+      .dispatchEvent(new Event('submit', {cancelable:true}));
+  });
+  ok('submitting from the HTML view sends the source',
+     (await p.inputValue('#htmlfield')) === '<p>typed in the source box</p>',
+     await p.inputValue('#htmlfield'));
+  await p.click('#modedesign');
+  await p.evaluate(() => {
+    document.getElementById('composeform')
+      .dispatchEvent(new Event('submit', {cancelable:true}));
+  });
+  ok('and from Design it sends the editor',
+     (await p.inputValue('#htmlfield')).includes('typed in the source box'),
+     await p.inputValue('#htmlfield'));
+
+  // a half-written tag must not take the page down
+  await p.click('#modehtml');
+  await p.fill('#htmlsource', '<p>unclosed <b>bold');
+  await p.click('#modedesign');
+  await p.waitForTimeout(100);
+  ok('unfinished markup does not break the editor',
+     (await p.innerText('#editor')).includes('unclosed'),
+     await p.innerText('#editor'));
+
   ok('still no console errors', errs.length===0, errs.join('|'));
   
   await b.close();

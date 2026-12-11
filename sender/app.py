@@ -652,6 +652,13 @@ class Handler(BaseHTTPRequestHandler):
         note = ""
         if dropped:
             note = "Cleaned out of the paste: " + ", ".join(dropped) + ". "
+            if "<style>" in dropped:
+                # The only drop that changes how it LOOKS rather than
+                # what it can do, so it gets its own sentence.
+                note += ("A <style> block cannot travel in email — most "
+                         "clients ignore it — so anything styled by a "
+                         "class has lost its look. Put those styles in "
+                         "style=\"...\" on the tags themselves. ")
 
         if sender not in _ids:
             sender = sorted(_ids)[0] if _ids else ""
