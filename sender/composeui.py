@@ -307,7 +307,8 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
         + _steps(bool(body.strip()), tested_at, None, ready, window)
         + '</div>'
 
-        '<form method=post action="/compose" id=composeform>'
+        f'<form method=post action="/compose" id=composeform'
+        f' data-sender="{E(sender, quote=True)}">'
         f'<input type=hidden name=html id=htmlfield>'
         '<div class=card><div class=ch><h2>Compose</h2></div>'
         '<div class=cmp><div>'
@@ -330,6 +331,7 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
         '<textarea class=src id=htmlsource spellcheck=false hidden '
         'aria-label="HTML source"></textarea>'
         + LINK_PANEL + '</div>'
+        + '<div class=restored id=restored hidden></div>'
         + actions
         + '</div>'
         f'<div>{panel(subject, body)}</div>'
@@ -618,8 +620,85 @@ SCRIPT = r"""
     bHtml.addEventListener('click',function(){setMode(true);});
   }
 
-  if(form){form.addEventListener('submit',function(){
-    field.value=sourceMode?src.value:ed.innerHTML;});}
+  if(form){form.addEventListener('submit',function(e){
+    field.value=sourceMode?src.value:ed.innerHTML;
+    // Once it is armed the message lives on the server, so the local
+    // copy would only come back later as a ghost.
+    var who=e.submitter&&e.submitter.value;
+    if(who==='arm'){forget();}else{store();}
+  });}
+
+  // ---- keeping what you typed ------------------------------------
+  // The server renders an empty box on any page load that is not
+  // loading a named draft or showing an armed run. That means a
+  // refresh, a tab change, a logout or an expired session all used to
+  // throw away whatever was half-written. This keeps a copy in the
+  // browser as you type and offers it back, so the only way to lose
+  // work is to say so.
+  var subjIn=document.querySelector('.subj input[name=subject]');
+  var restored=document.getElementById('restored');
+  var KEY='sender-compose:'+(form?form.dataset.sender||'':'');
+  var saveTimer=null;
+
+  function store(){
+    if(!form)return;
+    try{
+      var payload={s:subjIn?subjIn.value:'',
+                   h:sourceMode?src.value:ed.innerHTML,
+                   t:Date.now()};
+      if(!payload.s.trim()&&!stripped(payload.h)){
+        localStorage.removeItem(KEY);return;
+      }
+      localStorage.setItem(KEY,JSON.stringify(payload));
+    }catch(e){}
+  }
+  function stripped(html){
+    var d=document.createElement('div');
+    d.innerHTML=html||'';
+    return (d.textContent||'').trim();
+  }
+  function later(){clearTimeout(saveTimer);saveTimer=setTimeout(store,600);}
+  function forget(){try{localStorage.removeItem(KEY);}catch(e){}}
+
+  function offerBack(){
+    if(!form||!restored)return;
+    var blank=(!subjIn||!subjIn.value.trim())&&!stripped(ed.innerHTML);
+    if(!blank)return;                    // the server gave us something
+    var raw=null;
+    try{raw=localStorage.getItem(KEY);}catch(e){return;}
+    if(!raw)return;
+    var kept;
+    try{kept=JSON.parse(raw);}catch(e){forget();return;}
+    if(!kept||(!kept.s&&!stripped(kept.h))){forget();return;}
+    if(subjIn)subjIn.value=kept.s||'';
+    ed.innerHTML=kept.h||'<p><br></p>';
+    var when=kept.t?new Date(kept.t):null;
+    restored.innerHTML='';
+    var span=document.createElement('span');
+    span.textContent='Put back what you had written'+
+      (when?' at '+when.toTimeString().slice(0,5):'')+
+      '. It was kept in this browser, not sent anywhere.';
+    var drop=document.createElement('button');
+    drop.type='button';drop.textContent='Clear it and start fresh';
+    drop.addEventListener('click',function(){
+      if(subjIn)subjIn.value='';
+      ed.innerHTML='<p><br></p>';
+      forget();restored.hidden=true;ed.focus();
+    });
+    restored.appendChild(span);restored.appendChild(drop);
+    restored.hidden=false;
+  }
+
+  if(form){
+    ed.addEventListener('input',later);
+    if(src)src.addEventListener('input',later);
+    if(subjIn)subjIn.addEventListener('input',later);
+    // A closing tab gets no debounce, so write immediately as it goes.
+    window.addEventListener('pagehide',store);
+    document.addEventListener('visibilitychange',function(){
+      if(document.visibilityState==='hidden')store();});
+    offerBack();
+  }
 
   document.querySelectorAll('[data-draft]').forEach(function(b){
     b.addEventListener('click',function(){
@@ -692,6 +771,12 @@ CSS = """
  padding:11px 17px;font:600 13.5px sans-serif;cursor:pointer}
 .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .btn[disabled]{opacity:.42;cursor:not-allowed}
+.restored{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
+ margin:13px 0 0;padding:9px 12px;border-radius:9px;font-size:12.5px;
+ background:var(--tint-note);border:1px solid var(--line);color:var(--soft)}
+.restored[hidden]{display:none}
+.restored button{background:none;border:0;color:var(--c-send);cursor:pointer;
+ font:600 12.5px sans-serif;padding:0;text-decoration:underline}
 .edwrap{position:relative}
 .modes{display:inline-flex;background:var(--card);border:1px solid var(--line);
  border-radius:7px;padding:2px;gap:2px}
