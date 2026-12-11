@@ -24,6 +24,8 @@ have meant pulling a package into the image for no gain.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import os
@@ -104,6 +106,36 @@ def fingerprint(token: str) -> str:
     return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
 
 
+def env_secret(name: str) -> str:
+    """A secret from the environment, in either spelling it may arrive in.
+
+        SENDER_USER       the value itself, for running this by hand
+        SENDER_USER_B64   base64, which is how deploy.py passes it
+
+    Only the second actually turns up in the container: deploy.py writes
+    every secret base64-encoded, because no quoting style in a compose
+    .env file survives every character a password can contain. A reader
+    that knows only the plain spelling finds nothing, reports itself as
+    unconfigured, and locks the owner out of their own page — which is
+    exactly what happened the first time this shipped.
+
+    senderconfig.py does the same thing for SMTP passwords. Two copies of
+    six lines is worth less than the risk of moving a working, tested
+    decoder, but if a third caller ever needs this, it should become one.
+    """
+    value = (os.environ.get(name) or "").strip()
+    if value:
+        return value
+    encoded = (os.environ.get(f"{name}_B64") or "").strip()
+    if not encoded:
+        return ""
+    try:
+        return base64.b64decode(encoded, validate=True).decode().strip()
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        # Garbled is treated as absent, which denies rather than admits.
+        return ""
+
+
 @dataclass(frozen=True)
 class Credentials:
     username: str
@@ -112,8 +144,8 @@ class Credentials:
     @staticmethod
     def from_env() -> "Credentials | None":
         """None means nobody can log in — never means anyone can."""
-        user = (os.environ.get(USER_ENV) or "").strip()
-        stored = (os.environ.get(HASH_ENV) or "").strip()
+        user = env_secret(USER_ENV)
+        stored = env_secret(HASH_ENV)
         if not user or not stored:
             return None
         return Credentials(username=user, password_hash=stored)

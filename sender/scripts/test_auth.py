@@ -73,6 +73,42 @@ ok("with only a hash, still none", auth.Credentials.from_env() is None)
 os.environ[auth.USER_ENV] = "   "
 ok("a blank user name does not count", auth.Credentials.from_env() is None)
 
+print("\n\033[1mTHE SPELLING THE SECRETS ACTUALLY ARRIVE IN\033[0m")
+# deploy.py base64-encodes every secret and suffixes the name with _B64,
+# because a compose .env file cannot carry arbitrary characters safely.
+# The plain spelling never reaches the container, so a reader that only
+# knows it reports "not configured" and locks the owner out — which is
+# precisely what shipped the first time.
+import base64 as _b64                                         # noqa: E402
+
+for var in (auth.USER_ENV, auth.HASH_ENV):
+    os.environ.pop(var, None)
+    os.environ.pop(var + "_B64", None)
+_h = auth.hash_password(GOOD)
+os.environ[auth.USER_ENV + "_B64"] = _b64.b64encode(b"kjh3mn2x9qwe4r").decode()
+os.environ[auth.HASH_ENV + "_B64"] = _b64.b64encode(_h.encode()).decode()
+c = auth.Credentials.from_env()
+ok("the _B64 spelling is read", c is not None, "this is the only spelling "
+   "that reaches the container")
+ok("and it decodes to the right user", c and c.username == "kjh3mn2x9qwe4r")
+ok("and the password still verifies", c and c.check("kjh3mn2x9qwe4r", GOOD))
+
+os.environ[auth.USER_ENV] = "plainuser1234x"
+ok("the plain spelling wins when both are set",
+   auth.Credentials.from_env().username == "plainuser1234x",
+   "so running it by hand with exports still works")
+os.environ.pop(auth.USER_ENV)
+
+os.environ[auth.USER_ENV + "_B64"] = "!!!not base64!!!"
+ok("a garbled value denies rather than admits",
+   auth.Credentials.from_env() is None)
+os.environ[auth.USER_ENV + "_B64"] = _b64.b64encode(b"   ").decode()
+ok("a whitespace-only value is not a user name",
+   auth.Credentials.from_env() is None)
+for var in (auth.USER_ENV, auth.HASH_ENV):
+    os.environ.pop(var, None)
+    os.environ.pop(var + "_B64", None)
+
 print("\n\033[1mTHE PASSWORD CHECK\033[0m")
 stored = auth.hash_password(GOOD)
 ok("the right password verifies", auth.verify_password(stored, GOOD))
