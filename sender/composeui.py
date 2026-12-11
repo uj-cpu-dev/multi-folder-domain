@@ -271,6 +271,32 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
     why = ("" if can_arm else
            "Locked until a test copy of this exact text has gone out.")
 
+    # While a confirmation is pending, the row is that question and
+    # nothing else. Leaving Save draft and Arm alongside it put two
+    # gradient buttons in one row and three ways out of a yes-or-no.
+    if confirm_test:
+        to = sorted(ledger.cfg["testRecipients"])
+        actions = (
+            '<div class=acts>'
+            '<button class=btn type=submit name=do value=test-anyway>'
+            'Send it anyway</button>'
+            '<button class="btn ghost" type=submit name=do value=save>'
+            'Not now, just save it</button>'
+            f'<span class=hint>Goes only to '
+            f'<span class=mono>{E(to[0]) if to else "no one"}</span>.</span>'
+            '</div>')
+    else:
+        actions = (
+            '<div class=acts>'
+            '<button class="btn ghost" type=submit name=do value=save>'
+            'Save draft</button>'
+            '<button class="btn ghost" type=submit name=do value=test>'
+            'Send me a test copy</button>'
+            f'<button class=btn type=submit name=do value=arm'
+            f'{"" if can_arm else " disabled"}>Arm today&rsquo;s run</button>'
+            + (f'<span class=hint>{E(why)}</span>' if why else "")
+            + '</div>')
+
     return (
         msg +
         '<div class=card><div class=ch><h2>Today&rsquo;s message &mdash; '
@@ -304,20 +330,8 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
         '<textarea class=src id=htmlsource spellcheck=false hidden '
         'aria-label="HTML source"></textarea>'
         + LINK_PANEL + '</div>'
-        '<div class=acts>'
-        '<button class="btn ghost" type=submit name=do value=save>'
-        'Save draft</button>'
-        + ('<button class="btn ghost" type=submit name=do value=test>'
-           'Send me a test copy</button>' if not confirm_test else
-           '<button class=btn type=submit name=do value=test-anyway>'
-           'Send it anyway</button>'
-           '<button class="btn ghost" type=submit name=do value=save>'
-           'Not now</button>')
-        +
-        f'<button class=btn type=submit name=do value=arm'
-        f'{"" if can_arm else " disabled"}>Arm today&rsquo;s run</button>'
-        f'<span class=hint>{E(why)}</span>'
-        '</div></div>'
+        + actions
+        + '</div>'
         f'<div>{panel(subject, body)}</div>'
         '</div></div></form>')
 
