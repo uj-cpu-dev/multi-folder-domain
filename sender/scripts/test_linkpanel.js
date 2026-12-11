@@ -161,6 +161,29 @@ const ok=(n,c,x='')=>{ c?(P++,console.log('  ok   '+n)) : (F++,console.log('  FA
      (await p.innerText('#editor')).includes('unclosed'),
      await p.innerText('#editor'));
 
+  // ---- the status dots -----------------------------------------
+  // A 7px dot with flex:none in a row with no align-items lands on the
+  // top of the line box rather than beside the words. Measured rather
+  // than eyeballed: 5px out looks like nothing in a screenshot and like
+  // sloppiness on the page.
+  console.log('\n  -- sidebar status rows --');
+  const rows = await p.evaluate(() =>
+    [...document.querySelectorAll('.flagline')].map(r => {
+      const d = r.querySelector('.st').getBoundingClientRect();
+      const t = r.querySelector('span:not(.st)').getBoundingClientRect();
+      return {off: Math.abs((d.top+d.height/2)-(t.top+t.height/2)),
+              dx: d.left, tx: t.left, text: r.innerText.trim()};
+    }));
+  ok('there are status rows to check', rows.length > 0, String(rows.length));
+  for (const r of rows) {
+    ok(`"${r.text}" dot sits on its text`, r.off <= 1.0, r.off.toFixed(2));
+  }
+  if (rows.length > 1) {
+    ok('every row lines up with the others',
+       rows.every(r => Math.abs(r.dx - rows[0].dx) < 0.5 &&
+                       Math.abs(r.tx - rows[0].tx) < 0.5), '');
+  }
+
   ok('still no console errors', errs.length===0, errs.join('|'));
   
   await b.close();

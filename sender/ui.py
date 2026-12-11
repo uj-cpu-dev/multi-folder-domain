@@ -208,6 +208,12 @@ a{color:var(--c-send)}
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsub{display:block;font-size:10px;color:var(--rail-soft);opacity:.72}
 .st{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.flagline{display:flex;gap:8px;align-items:flex-start;font-size:12px;
+  line-height:1.45;color:var(--soft)}
+.flagline + .flagline{margin-top:7px}
+/* (12px x 1.45 - 7px) / 2 — centred on the FIRST line, so a wrapping
+   line keeps its dot beside the words it belongs to. */
+.flagline .st{margin-top:5px}
 .st.ok{background:var(--good)} .st.hm{background:var(--warn)}
 .st.no{background:var(--bad)} .st.off{background:var(--faint)}
 .navcard .st.off{background:var(--rail-soft)}
@@ -498,12 +504,11 @@ def sidebar(ledger, ids: dict, gate, now: datetime, active: str) -> str:
         f'Domains<span class=cnt>{len(ids)}</span></div>'
         f'<div class=domlist>{"".join(rows)}</div></div>'
         '<div class="navcard" style="padding:14px">'
-        f'<div style="display:flex;gap:8px;font-size:12px;color:var(--soft);'
-        f'margin-bottom:6px"><span class="st {"ok" if allowed else "hm"}"></span>'
-        f'{E(detail)}</div>'
-        f'<div style="display:flex;gap:8px;font-size:12px;color:var(--soft)">'
-        f'<span class="st hm"></span>'
-        f'{E(ledger.cfg["mode"] if ledger else "?")} mode</div>'
+        f'<div class=flagline>'
+        f'<span class="st {"ok" if allowed else "hm"}"></span>'
+        f'<span>{E(detail)}</span></div>'
+        f'<div class=flagline><span class="st hm"></span>'
+        f'<span>{E(ledger.cfg["mode"] if ledger else "?")} mode</span></div>'
         '</div></aside>')
 
 
