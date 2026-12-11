@@ -179,8 +179,8 @@ def _steps(has_body, tested_at, armed, remaining, window_text):
 
 
 def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
-                 body: str, list_id, note: str = "",
-                 columns=()) -> str:
+                 body: str, list_id, note: str = "", note_kind: str = "ok",
+                 confirm_test: str = "", columns=()) -> str:
     """The whole flow: write, test, arm."""
     if not ids:
         return ('<div class=card><div class=ch><h2>Compose</h2></div>'
@@ -198,29 +198,59 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
     drafts = ledger.drafts()
     window = ledger.window_text()
 
-    msg = f'<div class="note {"bad" if "not" in note.lower() else "ok"}">' \
-          f'{E(note)}</div>' if note else ""
+    # The caller says whether this went well. Sniffing the text for the
+    # word "not" turned "a <style> block cannot travel in email" into a
+    # red failure banner on a message that had just been sent perfectly.
+    msg = (f'<div class="note {note_kind}">{E(note)}</div>') if note else ""
+    if confirm_test:
+        msg += (
+            '<div class="note warn"><b>Outside the sending window.</b> '
+            f'{E(confirm_test)} A test copy goes only to an address in '
+            '<span class=mono>testRecipients</span> — your own inbox — but '
+            'it is still a real message through the provider and it still '
+            'counts against today&rsquo;s allowance.</div>')
 
     # ---- armed: the page stops being an editor and becomes a receipt --
     if armed:
         doc = maildoc.Document(subject=armed["subject"], html=armed["html"])
+        paused = bool(armed.get("paused"))
         return (
             msg +
-            '<div class=card><div class=ch><h2>Armed &mdash; '
+            '<div class=card><div class=ch><h2>'
+            f'{"Paused" if paused else "Armed"} &mdash; '
             f'{E(who.domain)}</h2></div>'
-            f'<div class="note ok"><b>Armed for {E(who.domain)}.</b> '
-            f'{remaining} still to go, {E(window)}, from '
-            f'{E(who.header)}. Subject: &ldquo;{E(armed["subject"])}'
-            '&rdquo;.</div>'
-            '<div class=env style="margin:13px 0"><div class=bd>'
+            + (f'<div class="note warn"><b>Paused.</b> {remaining} still to '
+               f'go and nothing further will send until you resume. '
+               f'Subject: &ldquo;{E(armed["subject"])}&rdquo;.</div>'
+               if paused else
+               f'<div class="note ok"><b>Armed for {E(who.domain)}.</b> '
+               f'{remaining} still to go, {E(window)}, from '
+               f'{E(who.header)}. Subject: &ldquo;{E(armed["subject"])}'
+               '&rdquo;.</div>')
+            + '<div class=env style="margin:13px 0"><div class=bd>'
             f'{E(doc.text)}</div></div>'
+            '<div class=acts>'
+            '<form method=post action="/pause" style="display:inline">'
+            f'<input type=hidden name=sender value="{E(sender)}">'
+            f'<input type=hidden name=paused value="{"0" if paused else "1"}">'
+            f'<button class="btn{"" if paused else " ghost"}" type=submit>'
+            f'{"Resume the run" if paused else "Pause the run"}</button>'
+            '</form>'
             '<form method=post action="/disarm" style="display:inline">'
             f'<input type=hidden name=sender value="{E(sender)}">'
             '<button class="btn ghost" type=submit>Cancel and edit</button>'
-            '</form>'
-            '<p class=hint style="margin-top:11px">Cancelling stops what '
-            'has not gone yet. Anything already sent has gone.</p>'
-            '</div>')
+            '</form></div>'
+            '<p class=hint style="margin-top:11px">'
+            + ('Paused keeps the message and the list. Resuming picks up '
+               'where it stopped. To change the wording, cancel &mdash; '
+               'the text comes back into the box, and a new test copy is '
+               'needed before it can be armed again, so what goes out is '
+               'always something you have seen.'
+               if paused else
+               'Pausing stops the next message without losing this one. '
+               'Cancelling throws the arm away and puts the text back in '
+               'the box. Either way, anything already sent has gone.')
+            + '</p></div>')
 
     # ---- the editor ------------------------------------------------
     sel_sender = "".join(
@@ -277,8 +307,13 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
         '<div class=acts>'
         '<button class="btn ghost" type=submit name=do value=save>'
         'Save draft</button>'
-        '<button class="btn ghost" type=submit name=do value=test>'
-        'Send me a test copy</button>'
+        + ('<button class="btn ghost" type=submit name=do value=test>'
+           'Send me a test copy</button>' if not confirm_test else
+           '<button class=btn type=submit name=do value=test-anyway>'
+           'Send it anyway</button>'
+           '<button class="btn ghost" type=submit name=do value=save>'
+           'Not now</button>')
+        +
         f'<button class=btn type=submit name=do value=arm'
         f'{"" if can_arm else " disabled"}>Arm today&rsquo;s run</button>'
         f'<span class=hint>{E(why)}</span>'

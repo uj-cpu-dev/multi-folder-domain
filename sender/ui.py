@@ -158,6 +158,7 @@ a{color:var(--c-send)}
 .iconbtn svg{width:15px;height:15px;stroke:var(--soft);fill:none;stroke-width:1.9;
   stroke-linecap:round;stroke-linejoin:round}
 .iconbtn:hover svg{stroke:var(--ink)}
+.testrow td{opacity:.72}
 .t-dark{display:none}
 :root[data-theme="dark"] .t-dark{display:block}
 :root[data-theme="dark"] .t-light{display:none}
@@ -806,17 +807,37 @@ def activity_view(ledger) -> str:
                      "Every send, and every refusal, is written here and never "
                      "deleted.") + '</div>')
     body = ""
+    tests = 0
     for r in rows:
         cls = {"sent": "p-ok", "failed": "p-no"}.get(r["status"], "p-hm")
-        body += (f'<tr><td class=dim>{E(r["at"][:19].replace("T"," "))}</td>'
+        # A copy to your own address and a message to a stranger are not
+        # the same event. Showing them identically is what made eight
+        # test copies read as a Friday send to the list.
+        is_test = r.get("kind") == "test"
+        tests += 1 if is_test else 0
+        kind = ('<span class="pill p-hm">test copy</span>' if is_test
+                else '<span class=dim>to the list</span>')
+        body += (f'<tr{" class=testrow" if is_test else ""}>'
+                 f'<td class=dim>{E(r["at"][:19].replace("T"," "))}</td>'
                  f'<td class=mono>{E(r["recipient"])}</td>'
                  f'<td class=dim>{E(r["sender"])}</td>'
+                 f'<td>{kind}</td>'
                  f'<td><span class="pill {cls}">{E(r["status"])}</span></td>'
-                 f'<td class=dim>{E((r["error"] or r["message_id"])[:70])}</td></tr>')
+                 f'<td class=dim>{E((r["error"] or r["message_id"])[:70])}</td>'
+                 '</tr>')
+    note = ""
+    if tests:
+        note = (f'<p class=hint style="margin:0 0 12px">{tests} of these '
+                f'{"is a test copy" if tests == 1 else "are test copies"} to '
+                'an address in <span class=mono>testRecipients</span> — your '
+                'own inbox, not the list. They count against the daily '
+                'allowance because they are real messages through the '
+                'provider, but nobody else received them.</p>')
     return (f'<div class=card><div class=ch><h2>Everything that happened</h2>'
             f'<span class=scopetag style="margin-left:auto">{len(rows)} newest</span>'
-            f'</div><div class=tbl><table><thead><tr><th>When (UTC)</th><th>To</th>'
-            f'<th>From</th><th>Result</th><th>Detail</th></tr></thead>'
+            f'</div>{note}<div class=tbl><table><thead><tr><th>When (UTC)</th>'
+            f'<th>To</th><th>From</th><th>Kind</th><th>Result</th>'
+            f'<th>Detail</th></tr></thead>'
             f'<tbody>{body}</tbody></table></div></div>')
 
 

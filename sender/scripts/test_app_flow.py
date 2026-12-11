@@ -232,10 +232,24 @@ status, page = get("/?draft=nope")
 ok("a draft that is not there says so", "no draft called" in page)
 
 print("\n\033[1mTHE TEST COPY\033[0m")
+def send_test(subject=SUBJ, html=BODY):
+    """Click the test button, and the confirm if one appears.
+
+    Outside the window the first click only asks, which is the point —
+    so a helper that always lands a test copy keeps the rest of this
+    file readable whichever day it runs on."""
+    st, pg = post("/compose", {"do": "test", "sender": SENDER_NAME,
+                               "subject": subject, "html": html,
+                               "list_id": str(lid)})
+    if "test-anyway" in pg:
+        st, pg = post("/compose", {"do": "test-anyway",
+                                   "sender": SENDER_NAME, "subject": subject,
+                                   "html": html, "list_id": str(lid)})
+    return st, pg
+
+
 before = len(SENT)
-status, page = post("/compose", {"do": "test", "sender": SENDER_NAME,
-                                 "subject": SUBJ, "html": BODY,
-                                 "list_id": str(lid)})
+status, page = send_test()
 ok("one test goes out", len(SENT) == before + 1, str(status))
 ok("to the configured test address", SENT[-1][1] == TO)
 ok("with the field shown as a placeholder",
@@ -267,8 +281,7 @@ ok("nothing is armed",
    ledger.armed(SENDER_NAME, datetime.now(timezone.utc)) is None)
 
 print("\n\033[1mCANCELLING\033[0m")
-post("/compose", {"do": "test", "sender": SENDER_NAME, "subject": SUBJ,
-                  "html": BODY, "list_id": str(lid)})
+send_test()
 post("/compose", {"do": "arm", "sender": SENDER_NAME, "subject": SUBJ,
                   "html": BODY, "list_id": str(lid)})
 ok("armed again",
@@ -338,6 +351,81 @@ status, _ = post("/nowhere", {})
 ok("an unknown route is a 404", status == 404, str(status))
 status, _ = post("/list-delete", {"id": "abc"})
 ok("a bad list id is handled", status == 200, str(status))
+
+print("\n\033[1mA SUCCESS IS NOT PAINTED AS A FAILURE\033[0m")
+# "a <style> block cannot travel in email" contains the letters n-o-t,
+# which is how a perfectly good send came back in the red error panel.
+nasty = ('<html><head><style>.a{color:red}</style><title>t</title></head>'
+         '<body><p>Hello there</p></body></html>')
+status, page = post("/compose", {"do": "save", "sender": SENDER_NAME,
+                                 "subject": "style test", "html": nasty})
+ok("the style block is reported", "&lt;style&gt;" in page or
+   "<style>" in page.replace("&lt;", "<").replace("&gt;", ">"), "")
+ok("and explained", "cannot travel in email" in page)
+# The page can legitimately hold other red notes (DNS not ready in a
+# test box), so check the panel this message is actually in.
+import re as _re2                                             # noqa: E402
+panel = _re2.search(r'<div class="note (\w+)">([^<]*cannot travel[^<]*)',
+                    page)
+ok("the message is in a panel", panel is not None, page[:200])
+ok("and that panel is not red", panel and panel.group(1) != "bad",
+   panel.group(1) if panel else "")
+ok("it is green, because the draft saved fine",
+   panel and panel.group(1) == "ok", panel.group(1) if panel else "")
+
+print("\n\033[1mA TEST COPY OUTSIDE THE WINDOW ASKS FIRST\033[0m")
+import sendbudget as _sb                                      # noqa: E402
+_allowed, _why, _detail = ledger.window_state(
+    datetime.now(timezone.utc))
+before = len(SENT)
+status, page = post("/compose", {"do": "test", "sender": SENDER_NAME,
+                                 "subject": SUBJ, "html": BODY,
+                                 "list_id": str(lid)})
+if _allowed:
+    ok("inside the window it just sends", len(SENT) == before + 1,
+       "nothing to confirm")
+else:
+    ok("outside the window nothing is sent yet", len(SENT) == before,
+       f"{len(SENT)} vs {before}")
+    ok("it says why", "Outside the sending window" in page, "")
+    ok("and offers a deliberate second click",
+       "test-anyway" in page, "")
+    status, page = post("/compose", {"do": "test-anyway",
+                                     "sender": SENDER_NAME,
+                                     "subject": SUBJ, "html": BODY,
+                                     "list_id": str(lid)})
+    ok("the second click sends it", len(SENT) == before + 1,
+       f"{len(SENT)} vs {before}")
+    ok("to the test address only", SENT[-1][1] == TO)
+
+print("\n\033[1mPAUSE AND RESUME\033[0m")
+post("/compose", {"do": "test-anyway", "sender": SENDER_NAME,
+                  "subject": SUBJ, "html": BODY, "list_id": str(lid)})
+post("/compose", {"do": "arm", "sender": SENDER_NAME, "subject": SUBJ,
+                  "html": BODY, "list_id": str(lid)})
+ok("armed", ledger.armed(SENDER_NAME, datetime.now(timezone.utc))
+   is not None)
+status, page = post("/pause", {"sender": SENDER_NAME, "paused": "1"})
+ok("pausing works",
+   ledger.armed(SENDER_NAME, datetime.now(timezone.utc))["paused"] is True)
+ok("the page says Paused", "Paused" in page, "")
+ok("and offers Resume", "Resume the run" in page, "")
+ok("the message is still there",
+   ledger.armed(SENDER_NAME, datetime.now(timezone.utc))["subject"] == SUBJ)
+ok("nobody is offered while paused",
+   ledger.next_recipient(SENDER_NAME, datetime.now(timezone.utc)) is None)
+status, page = post("/pause", {"sender": SENDER_NAME, "paused": "0"})
+ok("resuming works",
+   ledger.armed(SENDER_NAME, datetime.now(timezone.utc))["paused"] is False)
+ok("and the page says Armed again", "Armed for" in page, "")
+post("/disarm", {"sender": SENDER_NAME})
+
+print("\n\033[1mTHE LOG TELLS A TEST FROM A REAL SEND\033[0m")
+status, page = get("/?tab=activity")
+ok("the log has a Kind column", ">Kind<" in page, "")
+ok("test copies are labelled", "test copy" in page, "")
+ok("and counted in a sentence above the table",
+   "test copies" in page or "is a test copy" in page, "")
 
 print("\n\033[1mSIGNING OUT\033[0m")
 status, page = post("/logout", {}, follow=False)

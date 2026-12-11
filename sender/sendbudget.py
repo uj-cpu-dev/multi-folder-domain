@@ -352,6 +352,7 @@ class Budget:
                   html      text not null,
                   list_id   integer,
                   armed_at  text not null,
+                  paused    integer not null default 0,
                   primary key (sender, local_day)
                 );
 """
@@ -369,6 +370,11 @@ class Budget:
                 self._db.execute(
                     "alter table send_log"
                     " add column kind text not null default 'run'")
+            acols = {r[1] for r in self._db.execute("pragma table_info(armed)")}
+            if acols and "paused" not in acols:
+                self._db.execute(
+                    "alter table armed"
+                    " add column paused integer not null default 0")
 
             # 3. indexes, now that every column they name exists
             self._db.executescript(
@@ -483,13 +489,17 @@ class Budget:
         # The clock. Asked through window_state so the status page and this
         # cannot disagree — see the note on that method.
         #
-        # One exception, and only one: a test copy to an address the
-        # config already names. The window exists so strangers are not
-        # written to at odd hours; it has no business making someone wait
-        # until Monday morning to look at their own message. Every other
-        # check still applies, the cap included, and the bypass is gated
-        # on the recipient being in testRecipients — so a caller passing
-        # test_copy=True for a stranger gets the window back.
+        # A test copy to an address the config already names may go
+        # outside the clock and the sending days. That is deliberate —
+        # waiting until Monday to look at your own message is absurd —
+        # but it is NOT automatic. The caller has to ask for it, every
+        # time, and the page only asks on a click that says so. The
+        # earlier version granted it silently, which put Friday rows in
+        # the ledger that read exactly like real sends.
+        #
+        # It is gated twice: the recipient must be in testRecipients, and
+        # the caller must pass test_copy. A stranger gets the window back
+        # whatever the caller claims.
         own = test_copy and recipient in self.cfg["testRecipients"]
         if not own:
             allowed, why, detail = self.window_state(now)
@@ -698,10 +708,12 @@ class Budget:
         """The newest rows, for the activity list. Read-only."""
         with self._lock:
             rows = self._db.execute(
-                "select created_at, sender, recipient, status, error, message_id"
+                "select created_at, sender, recipient, status, error,"
+                "       message_id, kind"
                 " from send_log order by id desc limit ?", (limit,)).fetchall()
         return [{"at": r[0], "sender": r[1], "recipient": r[2], "status": r[3],
-                 "error": r[4] or "", "message_id": r[5] or ""} for r in rows]
+                 "error": r[4] or "", "message_id": r[5] or "",
+                 "kind": r[6] or "run"} for r in rows]
 
     # ── the opt-out list ─────────────────────────────────────────────
 
@@ -916,14 +928,29 @@ class Budget:
         day = now.astimezone(self.tz).strftime("%Y-%m-%d")
         with self._lock:
             r = self._db.execute(
-                "select subject, html, list_id, armed_at from armed"
+                "select subject, html, list_id, armed_at, paused from armed"
                 " where sender = ? and local_day = ?",
                 (sender, day)).fetchone()
         if r is None:
             return None
         return {"subject": r[0], "html": r[1],
                 "list_id": None if r[2] is None else int(r[2]),
-                "armed_at": r[3], "day": day}
+                "armed_at": r[3], "day": day, "paused": bool(r[4])}
+
+    def set_paused(self, sender: str, now: datetime, paused: bool) -> bool:
+        """Hold a run without throwing it away.
+
+        Cancelling loses the message and the arm; pausing keeps both, so
+        a run can be stopped the moment something looks wrong and
+        restarted without retyping or re-testing.
+        """
+        day = now.astimezone(self.tz).strftime("%Y-%m-%d")
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "update armed set paused = ?"
+                " where sender = ? and local_day = ?",
+                (1 if paused else 0, sender, day))
+        return cur.rowcount > 0
 
     def disarm(self, sender: str, now: datetime) -> bool:
         day = now.astimezone(self.tz).strftime("%Y-%m-%d")
@@ -942,7 +969,7 @@ class Budget:
         rather than about safety.
         """
         info = self.armed(sender, now)
-        if info is None or info["list_id"] is None:
+        if info is None or info["list_id"] is None or info["paused"]:
             return None
         cutoff = int(now.timestamp()) - self.cfg["cooldownDays"] * 86400
         with self._lock:

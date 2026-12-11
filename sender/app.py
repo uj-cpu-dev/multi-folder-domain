@@ -583,8 +583,8 @@ class Handler(BaseHTTPRequestHandler):
         return lists[0]["columns"] if lists else ()
 
     def _render(self, status=200, *, active="messages", sender="",
-                subject="", body="", list_id="", note="",
-                funnel_rows=None, list_note=""):
+                subject="", body="", list_id="", note="", note_kind="ok",
+                confirm_test="", funnel_rows=None, list_note=""):
         ok, headline, detail = check_bucket()
         ledger, why = budget()
         if ledger is None:
@@ -604,6 +604,7 @@ class Handler(BaseHTTPRequestHandler):
             compose={"sender": sender or (sorted(_ids)[0] if _ids else ""),
                      "subject": subject, "body": body,
                      "list_id": list_id, "note": note,
+                     "note_kind": note_kind, "confirm_test": confirm_test,
                      "columns": self._columns(ledger, list_id)}))
 
     def do_POST(self):
@@ -621,6 +622,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/compose":
             return self._compose()
+        if path == "/pause":
+            return self._pause()
         if path == "/disarm":
             return self._disarm()
         if path == "/list-delete":
@@ -663,30 +666,39 @@ class Handler(BaseHTTPRequestHandler):
         if sender not in _ids:
             sender = sorted(_ids)[0] if _ids else ""
 
-        def back(extra="", status=200):
+        def back(extra="", status=200, kind="ok", confirm=""):
             self._render(status, sender=sender, subject=subject, body=body,
-                         list_id=list_id, note=note + extra)
+                         list_id=list_id, note=note + extra,
+                         note_kind=kind if status == 200 else "bad",
+                         confirm_test=confirm)
 
         if do == "save":
             name = (subject or "untitled")[:60]
             try:
                 ledger.save_draft(name, subject, body)
             except sendbudget.ConfigError as exc:
-                return back(str(exc), 400)
+                return back(str(exc), 400, kind="bad")
             return back(f"Saved as {name!r}.")
 
-        if do == "test":
+        if do in ("test", "test-anyway"):
+            now = datetime.now(timezone.utc)
+            allowed, _why, detail = ledger.window_state(now)
+            if not allowed and do != "test-anyway":
+                # It still only reaches his own inbox, but it is a real
+                # message on a day he said never to send on, so it is
+                # asked for rather than assumed.
+                return back(confirm=detail, status=200)
             recipients = sorted(ledger.cfg["testRecipients"])
             if not recipients:
                 return back("There is no address in testRecipients to "
-                            "send a test to.", 400)
+                            "send a test to.", 400, kind="bad")
             to = recipients[0]
             doc = maildoc.Document(subject=subject, html=body)
             try:
                 subj, html, text = maildoc.render(
                     doc, maildoc.sample_row(doc, to))
             except MessageError as exc:
-                return back(f"Not sent — {exc}", 400)
+                return back(f"Not sent — {exc}", 400, kind="bad")
             post = mailer.Mailer(ledger, _ids, domain_gate(),
                                  _smtp["host"], _smtp["port"])
             result = post.send_one(
@@ -697,7 +709,7 @@ class Handler(BaseHTTPRequestHandler):
                   flush=True)
             if not result.sent:
                 return back(f"Not sent — {result.reason}: {result.detail}",
-                            400)
+                            400, kind="bad")
             # Only a test that actually left the building unlocks arming.
             ledger.record_test(sender, subject, body)
             return back(f"Sent to {to}. Look at it, then arm. "
@@ -708,11 +720,25 @@ class Handler(BaseHTTPRequestHandler):
                 ledger.arm(sender, datetime.now(timezone.utc), subject, body,
                            int(list_id) if list_id else None)
             except (sendbudget.ConfigError, ValueError) as exc:
-                return back(f"Not armed — {exc}", 400)
+                return back(f"Not armed — {exc}", 400, kind="bad")
             print(f"armed {sender} list={list_id or 'none'}", flush=True)
             return back("")
 
         return back()
+
+    def _pause(self):
+        ledger, _ = budget()
+        if ledger is None:
+            return self._render()
+        form = self._form()
+        sender = form.get("sender", "")
+        want = form.get("paused", "1") == "1"
+        ledger.set_paused(sender, datetime.now(timezone.utc), want)
+        print(f"{'paused' if want else 'resumed'} {sender}", flush=True)
+        self._render(note=("Paused. Nothing further goes out until you "
+                           "resume." if want else
+                           "Resumed. It picks up where it stopped, inside "
+                           "the window."))
 
     def _disarm(self):
         ledger, _ = budget()

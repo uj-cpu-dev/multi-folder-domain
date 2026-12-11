@@ -223,6 +223,42 @@ ok("the third is stopped by the cap, which is not bypassed",
    not b2.claim("mail", MINE, SAT, test_copy=True).allowed,
    "a test copy is still a real message through the provider")
 
+print("\n\033[1mA RUN CAN BE HELD WITHOUT BEING THROWN AWAY\033[0m")
+b = ledger()
+lid = with_list(b)
+b.record_test("mail", SUBJ, HTML)
+b.arm("mail", MON, SUBJ, HTML, lid)
+ok("it starts unpaused", b.armed("mail", MON)["paused"] is False)
+ok("and offers someone", b.next_recipient("mail", MON) is not None)
+ok("pausing works", b.set_paused("mail", MON, True) is True)
+ok("it reads as paused", b.armed("mail", MON)["paused"] is True)
+ok("and offers nobody while held",
+   b.next_recipient("mail", MON) is None,
+   "this is what makes the Pause button actually stop sending")
+ok("but the message is still there",
+   b.armed("mail", MON)["subject"] == SUBJ)
+ok("and the list is still attached",
+   b.armed("mail", MON)["list_id"] == lid)
+ok("resuming works", b.set_paused("mail", MON, False) is True)
+ok("and it picks up where it stopped",
+   b.next_recipient("mail", MON)["address"] == "sam@a.com")
+ok("pausing a day with nothing armed changes nothing",
+   b.set_paused("mail", TUE, True) is False)
+
+print("\n\033[1mTHE LEDGER SAYS WHICH KIND EACH SEND WAS\033[0m")
+b = ledger()
+c = b.claim("mail", "sam@a.com", MON)
+b.mark_sent(c.id, "<1@x>")
+c = b.claim("mail", ADDR_TEST := "me@example.com", MON, test_copy=True)
+b.mark_sent(c.id, "<2@x>")
+kinds = [r["kind"] for r in b.recent(10)]
+ok("a test copy is recorded as a test", "test" in kinds, str(kinds))
+ok("a real send is recorded as a run", "run" in kinds, str(kinds))
+ok("they are told apart",
+   {r["recipient"]: r["kind"] for r in b.recent(10)}
+   == {"sam@a.com": "run", "me@example.com": "test"},
+   str({r["recipient"]: r["kind"] for r in b.recent(10)}),)
+
 print("\n\033[1mDRAFTS\033[0m")
 b = ledger()
 b.save_draft("intro", "s1", "<p>a</p>")

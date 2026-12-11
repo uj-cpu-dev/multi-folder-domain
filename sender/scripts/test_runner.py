@@ -139,6 +139,20 @@ ok("the next pass takes the next address", post.sent[1][1] == "b@x.com")
 ok("whose missing name falls back", "Hello there" in post.sent[1][2].text,
    post.sent[1][2].text)
 
+print("\n\033[1mA PAUSED RUN SENDS NOTHING\033[0m")
+b, post, _ = setup()
+b.set_paused("mail", MON_10, True)
+r = runner.one_pass(b, post, "mail", MON_10, limit=10)
+ok("nothing goes out while paused", r.sent == 0 and post.sent == [], str(r))
+ok("and it says why", r.reason == "paused", r.reason)
+run = runner.Runner(b, post, ["mail"], clock=lambda: MON_10,
+                    tick=0.02, gap=0.01)
+run.start(); _t0 = __import__("time"); _t0.sleep(0.4); run.stop()
+ok("not even the background thread", post.sent == [], str(post.sent))
+b.set_paused("mail", MON_10, False)
+r = runner.one_pass(b, post, "mail", MON_10)
+ok("resuming starts it again", r.sent == 1, str(r))
+
 print("\n\033[1mIT STOPS AT THE CAP\033[0m")
 b, post, _ = setup()
 r = runner.one_pass(b, post, "mail", MON_10, limit=10)

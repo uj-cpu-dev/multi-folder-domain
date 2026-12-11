@@ -57,6 +57,10 @@ def one_pass(ledger, post, sender: str, now: datetime,
     armed = ledger.armed(sender, now)
     if armed is None:
         return Pass(sender, reason="nothing armed for today")
+    if armed.get("paused"):
+        # Held, not cancelled. The message and the list are still there
+        # and the run picks up where it stopped when it is resumed.
+        return Pass(sender, reason="paused")
 
     doc = maildoc.Document(subject=armed["subject"], html=armed["html"])
     out = Pass(sender)
