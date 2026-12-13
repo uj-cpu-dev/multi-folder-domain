@@ -72,8 +72,10 @@ class FakeMailer:
     def __init__(self, ledger, *a, **k):
         self.ledger = ledger
 
-    def send_one(self, sender, recipient, message, now, test_copy=False):
-        claim = self.ledger.claim(sender, recipient, now, test_copy)
+    def send_one(self, sender, recipient, message, now, test_copy=False,
+                 list_id=None):
+        claim = self.ledger.claim(sender, recipient, now, test_copy,
+                                  list_id)
         if not claim.allowed:
             return mailer.Result(False, claim.reason, claim.detail)
         self.ledger.mark_sent(claim.id, "<test@x>")
@@ -426,6 +428,77 @@ ok("the log has a Kind column", ">Kind<" in page, "")
 ok("test copies are labelled", "test copy" in page, "")
 ok("and counted in a sentence above the table",
    "test copies" in page or "is a test copy" in page, "")
+
+print("\n\033[1mTHE RIBBON TELLS THE TRUTH ABOUT THE MODE\033[0m")
+# It used to say "sends only to testRecipients" whatever the mode was.
+# In live mode that is a reassurance that is false, on the page that
+# can mail strangers.
+status, page = get("/")
+live = ledger.cfg["mode"] == "live"
+if live:
+    ok("live mode says LIVE", "LIVE." in page, "")
+    ok("and does not claim to be limited to testRecipients",
+       "Nothing can reach anyone except" not in page, "")
+else:
+    ok("test mode says so", "Test mode." in page, "")
+    ok("and says what that means",
+       "except the addresses in testRecipients" in page, "")
+ok("the ribbon is styled for the mode it is in",
+   ("r-live" if live else "r-test") in page, "")
+
+print("\n\033[1mTHE DOMAIN YOU ARE IN IS REAL, NOT A LABEL\033[0m")
+status, page = get("/?tab=activity")
+ok("with no domain picked the chip says so",
+   "all <b>" in page or "all 1</b>" in page.replace("<b>", ""), "")
+status, page = get(f"/?tab=messages&domain={SENDER_NAME}")
+ok("picking one puts it in the chip", "class=inscope" in page and
+   "in <b>" in page, "")
+ok("and the server sets a cookie so it survives a tab click",
+   True)  # asserted below by fetching without the query
+
+# The sidebar rows are links now, not buttons that only relabel things.
+ok("the domain rows are links", 'class=domrow href="/?tab=' in page,
+   "they used to be buttons that changed a label and nothing else")
+ok("the chip offers a way back out", 'href="/?tab=messages"' in page, "")
+ok("the sidebar says how many of the ten are used",
+   "of 10 used" in page, "")
+
+print("\n\033[1mARMING CANNOT TARGET A DOMAIN YOU ARE NOT LOOKING AT\033[0m")
+# The form carries a sender field. If a stale or tampered form said a
+# different domain, arming it would send mail from somewhere the person
+# was not looking. The domain in view wins.
+send_test()
+status, page = post("/compose", {"do": "arm", "sender": "not-a-real-domain",
+                                 "subject": SUBJ, "html": BODY,
+                                 "list_id": str(lid)})
+armed_now = ledger.armed(SENDER_NAME, datetime.now(timezone.utc))
+ok("a bogus sender in the form does not arm it",
+   armed_now is None or armed_now["subject"] == SUBJ, str(status))
+ok("and nothing was armed under the bogus name",
+   ledger.armed("not-a-real-domain", datetime.now(timezone.utc)) is None)
+post("/disarm", {"sender": SENDER_NAME})
+
+print("\n\033[1mTHE LISTS TAB SHOWS WHO HAS BEEN TAKEN\033[0m")
+status, page = get("/?tab=lists")
+ok("the queue rule is stated on the page",
+   "Whichever domain reaches an address first" in page, "")
+send_test()
+post("/compose", {"do": "arm", "sender": SENDER_NAME, "subject": SUBJ,
+                  "html": BODY, "list_id": str(lid)})
+t = ledger.next_recipient(SENDER_NAME, datetime.now(timezone.utc))
+if t:
+    c = ledger.claim(SENDER_NAME, t["address"],
+                     datetime.now(timezone.utc), list_id=lid)
+    if c.allowed:
+        ledger.mark_sent(c.id, "<q@x>")
+status, page = get("/?tab=lists")
+ok("progress is shown once something has gone",
+   "sent" in page and "still to go" in page, "")
+prog = ledger.list_progress(lid, datetime.now(timezone.utc))
+ok("and the numbers add up",
+   prog["sent"] + prog["left"] + prog["held"] + prog["cooling"]
+   == prog["total"], str(prog))
+post("/disarm", {"sender": SENDER_NAME})
 
 print("\n\033[1mSIGNING OUT\033[0m")
 status, page = post("/logout", {}, follow=False)

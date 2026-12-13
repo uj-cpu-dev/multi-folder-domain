@@ -259,6 +259,103 @@ ok("they are told apart",
    == {"sam@a.com": "run", "me@example.com": "test"},
    str({r["recipient"]: r["kind"] for r in b.recent(10)}),)
 
+print("\n\033[1mONE CSV, SEVERAL DOMAINS, NOBODY MAILED TWICE\033[0m")
+# This is the behaviour UJ asked for: point two domains at one list and
+# each takes whoever is still free. It used to work only as a side
+# effect of cooldownDays being 30 — setting it to 0, an edit that looks
+# unrelated, let every domain mail everybody. The rule is its own thing
+# now, so these run at BOTH settings.
+TWO = dict(CFG)
+TWO["senders"] = {
+    n: {"domain": f"{n}.com", "mailbox": "info", "fromName": "UJ",
+        "passwordEnv": f"SMTP_PASSWORD_{n.upper()}", "dailyCap": 50,
+        "hourlyLimit": 100, "message": "intro"} for n in ("abc", "def")}
+
+for cool in (30, 0):
+    cfg_n = dict(TWO, cooldownDays=cool)
+    b = sb.Budget(os.path.join(tempfile.mkdtemp(), "b.db"), cfg_n)
+    lid = b.create_list("shared", "v.csv", ("email",),
+                        [("one@x.com", {}, False), ("two@x.com", {}, False),
+                         ("three@x.com", {}, False)])
+    for who in ("abc", "def"):
+        b.record_test(who, SUBJ, HTML)
+        b.arm(who, MON, SUBJ, HTML, lid)
+
+    first = b.next_recipient("abc", MON)["address"]
+    c = b.claim("abc", first, MON, list_id=lid)
+    b.mark_sent(c.id, "<1@x>")
+
+    nxt = b.next_recipient("def", MON)
+    ok(f"[cooldownDays={cool}] the other domain is offered someone else",
+       nxt and nxt["address"] != first, f"offered {nxt}")
+    refused = b.claim("def", first, MON, list_id=lid)
+    ok(f"[cooldownDays={cool}] and is refused if it asks for the taken one",
+       not refused.allowed, refused.reason)
+    ok(f"[cooldownDays={cool}] the refusal names who took it",
+       "abc" in (refused.detail or ""), refused.detail)
+
+    # drain the rest between the two of them
+    seen = [first]
+    for who in ("def", "abc", "def", "abc"):
+        t = b.next_recipient(who, MON)
+        if t is None:
+            continue
+        cl = b.claim(who, t["address"], MON, list_id=lid)
+        if cl.allowed:
+            b.mark_sent(cl.id, "<x>")
+            seen.append(t["address"])
+    ok(f"[cooldownDays={cool}] all three went out exactly once",
+       sorted(seen) == ["one@x.com", "three@x.com", "two@x.com"], str(seen))
+    ok(f"[cooldownDays={cool}] and the list is empty for both",
+       b.next_recipient("abc", MON) is None
+       and b.next_recipient("def", MON) is None)
+    b.close()
+
+print("\n\033[1mTHE COUNTS AGREE WITH WHAT THE RUNNER DOES\033[0m")
+b = sb.Budget(os.path.join(tempfile.mkdtemp(), "b.db"), TWO)
+lid = b.create_list("shared", "v.csv", ("email",),
+                    [(f"p{i}@x.com", {}, False) for i in range(5)])
+for who in ("abc", "def"):
+    b.record_test(who, SUBJ, HTML)
+    b.arm(who, MON, SUBJ, HTML, lid)
+ok("both domains see the same five to start",
+   b.remaining("abc", MON) == 5 and b.remaining("def", MON) == 5)
+ok("and the compose box agrees", b.ready_count(lid, MON) == 5)
+t = b.next_recipient("abc", MON)
+c = b.claim("abc", t["address"], MON, list_id=lid); b.mark_sent(c.id, "<1@x>")
+ok("after one send, both see four",
+   b.remaining("abc", MON) == 4 and b.remaining("def", MON) == 4,
+   f'{b.remaining("abc", MON)} / {b.remaining("def", MON)}')
+ok("and so does the compose box", b.ready_count(lid, MON) == 4,
+   str(b.ready_count(lid, MON)))
+
+print("\n\033[1mWHAT THE LISTS TAB SHOWS\033[0m")
+p = b.list_progress(lid, MON)
+ok("it counts the whole list", p["total"] == 5, str(p))
+ok("it counts what has gone", p["sent"] == 1, str(p))
+ok("it says which domain took it", p["by"] == {"abc": 1}, str(p["by"]))
+ok("and what is left", p["left"] == 4, str(p))
+t = b.next_recipient("def", MON)
+c = b.claim("def", t["address"], MON, list_id=lid); b.mark_sent(c.id, "<2@x>")
+p = b.list_progress(lid, MON)
+ok("both domains show up once both have sent",
+   p["by"] == {"abc": 1, "def": 1}, str(p["by"]))
+ok("the arithmetic closes",
+   p["sent"] + p["left"] + p["held"] + p["cooling"] == p["total"], str(p))
+ok("a nonsense list id does not crash it",
+   b.list_progress("nope", MON)["total"] == 0)
+
+print("\n\033[1mA TEST COPY IS NOT A QUEUE ENTRY\033[0m")
+b2 = sb.Budget(os.path.join(tempfile.mkdtemp(), "b.db"),
+               dict(TWO, testRecipients=["me@example.com"]))
+lid2 = b2.create_list("l", "v.csv", ("email",),
+                      [("me@example.com", {}, False), ("other@x.com", {}, False)])
+c = b2.claim("abc", "me@example.com", MON, test_copy=True)
+b2.mark_sent(c.id, "<t@x>")
+ok("a test copy records no list", b2.recent(1)[0]["kind"] == "test")
+ok("so it does not take that address off the list",
+   b2.ready_count(lid2, MON) == 2, str(b2.ready_count(lid2, MON)))
+
 print("\n\033[1mDRAFTS\033[0m")
 b = ledger()
 b.save_draft("intro", "s1", "<p>a</p>")

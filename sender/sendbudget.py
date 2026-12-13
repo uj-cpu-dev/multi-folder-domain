@@ -88,10 +88,33 @@ HOURLY_LIMIT = "hourly_limit"
 TOO_SOON = "too_soon"
 SUPPRESSED = "opted_out"
 NOT_A_TEST_RECIPIENT = "not_a_test_recipient"
+ALREADY_ON_LIST = "already_taken_from_this_list"
 UNKNOWN_SENDER = "unknown_sender"
 CLOCK_WENT_BACK = "clock_went_back"
 
 HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+# The one rule about who is still available on a list, written once.
+# next_recipient, remaining and ready_count all answer the same
+# question, so they have to ask it the same way: a count that
+# disagrees with what the runner actually does is its own bug, and a
+# quiet one.
+#
+# Two separate exclusions, deliberately:
+#   the QUEUE  — anyone already taken off THIS list, by any sender,
+#                ever. This is what lets several domains share one CSV.
+#   the COOLDOWN — anyone written to recently from anywhere at all,
+#                which protects a person who appears on two lists.
+AVAILABLE = (
+    "   and m.role = 0"
+    "   and m.address not in (select address from suppressed)"
+    "   and not exists (select 1 from send_log s"
+    "                    where s.recipient = m.address and s.list_id = ?"
+    "                      and s.kind = 'run' and s.status <> 'failed')"
+    "   and not exists (select 1 from send_log s"
+    "                    where s.recipient = m.address and s.kind = 'run'"
+    "                      and s.status <> 'failed' and s.created_ts > ?)")
 
 
 @dataclass(frozen=True)
@@ -275,7 +298,12 @@ class Budget:
                   -- 'run' is a message to someone on a list. 'test' is a
                   -- copy to one of our own addresses. They are counted
                   -- the same way and limited differently.
-                  kind       text not null default 'run'
+                  kind       text not null default 'run',
+                  -- Which list this address was taken from. Null for a
+                  -- test copy and for anything sent before lists
+                  -- existed. It is what makes one CSV a queue that
+                  -- several domains can draw from without collisions.
+                  list_id    integer
                 );
 
                 -- Anyone who asked not to hear from us. Checked before
@@ -370,6 +398,9 @@ class Budget:
                 self._db.execute(
                     "alter table send_log"
                     " add column kind text not null default 'run'")
+            if "list_id" not in cols:
+                self._db.execute(
+                    "alter table send_log add column list_id integer")
             acols = {r[1] for r in self._db.execute("pragma table_info(armed)")}
             if acols and "paused" not in acols:
                 self._db.execute(
@@ -387,6 +418,11 @@ class Budget:
                   on send_log (sender, created_ts);
                 create index if not exists send_log_recipient
                   on send_log (recipient, created_ts);
+                -- The queue question, asked once per message per
+                -- domain: has anyone already taken this address off
+                -- this list?
+                create index if not exists send_log_list
+                  on send_log (list_id, recipient);
 
                 -- Partial, so a failed attempt frees the address to be
                 -- tried again today while leaving the failure on record.
@@ -454,7 +490,7 @@ class Budget:
     # ── the claim ────────────────────────────────────────────────────
 
     def claim(self, sender: str, recipient: str, now: datetime,
-              test_copy: bool = False) -> Claim:
+              test_copy: bool = False, list_id: int | None = None) -> Claim:
         """The only place a send is authorised.
 
         Everything is decided inside one IMMEDIATE transaction, so two
@@ -565,12 +601,37 @@ class Budget:
                 # Not twice in a week, from any domain. The same-day index
                 # below would not stop Monday-Tuesday-Wednesday-Thursday to
                 # the same person, which is how a list gets burned.
+                # ONE ADDRESS, ONE MESSAGE, WHICHEVER DOMAIN GETS
+                # THERE FIRST. A shared CSV is a queue: once any sender
+                # has taken an address off it, it is gone for all of
+                # them, permanently.
+                #
+                # This used to be a side effect of the cooldown check
+                # below, which meant setting cooldownDays to 0 — an
+                # edit that looks like it is about something else —
+                # quietly let every domain mail everybody. It is its
+                # own rule now, inside the same transaction, so two
+                # senders cannot both be told yes for one address.
+                if list_id is not None and not own:
+                    taken = self._db.execute(
+                        "select sender, created_at from send_log"
+                        " where recipient = ? and list_id = ?"
+                        "   and kind = 'run' and status <> 'failed'"
+                        " limit 1",
+                        (recipient, int(list_id))).fetchone()
+                    if taken is not None:
+                        self._db.rollback()
+                        return Claim(
+                            False, ALREADY_ON_LIST,
+                            detail=f"{taken[0]} already sent to this address "
+                                   f"from this list (at {taken[1]})")
+
                 cooldown = 0 if own else self.cfg["cooldownDays"]
                 if cooldown > 0:
                     seen = self._db.execute(
                         "select created_at from send_log"
                         " where recipient = ? and status in ('sending', 'sent')"
-                        "   and created_ts > ? limit 1",
+                        "   and kind = 'run' and created_ts > ? limit 1",
                         (recipient, now_ts - cooldown * 86400),
                     ).fetchone()
                     if seen is not None:
@@ -586,11 +647,12 @@ class Budget:
                 cur = self._db.execute(
                     "insert into send_log"
                     " (sender, recipient, status, created_at, created_ts,"
-                    "  local_day, kind)"
-                    " values (?, ?, 'sending', ?, ?, ?, ?)",
+                    "  local_day, kind, list_id)"
+                    " values (?, ?, 'sending', ?, ?, ?, ?, ?)",
                     (sender, recipient,
                      now.astimezone(timezone.utc).isoformat(), now_ts, day,
-                     "test" if own else "run"),
+                     "test" if own else "run",
+                     None if list_id is None else int(list_id)),
                 )
                 self._db.commit()
                 return Claim(True, OK, id=int(cur.lastrowid))
@@ -704,13 +766,21 @@ class Budget:
                         "sent": got["sent"], "failed": got["failed"]})
         return out
 
-    def recent(self, limit: int = 25) -> list[dict[str, Any]]:
-        """The newest rows, for the activity list. Read-only."""
+    def recent(self, limit: int = 25,
+               sender: str | None = None) -> list[dict[str, Any]]:
+        """The newest rows, for the activity list. Read-only.
+
+        With a sender, only that domain's rows — so the log says the
+        same thing the rest of the page is scoped to.
+        """
+        where = " where sender = ?" if sender else ""
+        args = ([sender, limit] if sender else [limit])
         with self._lock:
             rows = self._db.execute(
                 "select created_at, sender, recipient, status, error,"
                 "       message_id, kind"
-                " from send_log order by id desc limit ?", (limit,)).fetchall()
+                " from send_log" + where +
+                " order by id desc limit ?", args).fetchall()
         return [{"at": r[0], "sender": r[1], "recipient": r[2], "status": r[3],
                  "error": r[4] or "", "message_id": r[5] or "",
                  "kind": r[6] or "run"} for r in rows]
@@ -858,6 +928,48 @@ class Budget:
                         "total": int(r[5] or 0), "usable": int(r[6] or 0)})
         return out
 
+    def list_progress(self, list_id, now: datetime) -> dict:
+        """Who has been taken off this list, and by which domain.
+
+        Derived from the send log rather than kept as a column on each
+        row. A column would be a second write that can disagree with
+        the first: if the send lands and the mark fails you contact
+        someone twice, and if the mark lands and the send fails you
+        skip them for good. There is one record of what was sent, so
+        there is one answer here.
+        """
+        try:
+            list_id = int(list_id)
+        except (TypeError, ValueError):
+            return {"total": 0, "sent": 0, "left": 0, "held": 0,
+                    "by": {}, "cooling": 0}
+        cutoff = int(now.timestamp()) - self.cfg["cooldownDays"] * 86400
+        with self._lock:
+            total, held = self._db.execute(
+                "select count(*), sum(case when role = 1 then 1 else 0 end)"
+                " from list_members where list_id = ?",
+                (list_id,)).fetchone()
+            rows = self._db.execute(
+                "select s.sender, count(distinct s.recipient)"
+                "  from send_log s"
+                "  join list_members m on m.address = s.recipient"
+                "                     and m.list_id = s.list_id"
+                " where s.list_id = ? and s.kind = 'run'"
+                "   and s.status <> 'failed'"
+                " group by s.sender", (list_id,)).fetchall()
+            left = self._db.execute(
+                "select count(*) from list_members m"
+                " where m.list_id = ?" + AVAILABLE,
+                (list_id, list_id, cutoff)).fetchone()[0]
+        by = {r[0]: int(r[1]) for r in rows}
+        total, held = int(total or 0), int(held or 0)
+        sent = sum(by.values())
+        return {"total": total, "sent": sent, "left": int(left or 0),
+                "held": held, "by": by,
+                # Not sent, not held, not available: waiting out the
+                # cooldown from some other list.
+                "cooling": max(0, total - held - sent - int(left or 0))}
+
     def delete_list(self, list_id: int) -> bool:
         with self._lock, self._db:
             self._db.execute("delete from list_members where list_id = ?",
@@ -972,16 +1084,13 @@ class Budget:
         if info is None or info["list_id"] is None or info["paused"]:
             return None
         cutoff = int(now.timestamp()) - self.cfg["cooldownDays"] * 86400
+        lid = info["list_id"]
         with self._lock:
             r = self._db.execute(
                 "select m.address, m.row from list_members m"
-                " where m.list_id = ? and m.role = 0"
-                "   and m.address not in (select address from suppressed)"
-                "   and not exists ("
-                "     select 1 from send_log s where s.recipient = m.address"
-                "       and s.status <> 'failed' and s.created_ts > ?)"
+                " where m.list_id = ?" + AVAILABLE +
                 " order by m.rowid limit 1",
-                (info["list_id"], cutoff)).fetchone()
+                (lid, lid, cutoff)).fetchone()
         if r is None:
             return None
         try:
@@ -996,15 +1105,12 @@ class Budget:
         if info is None or info["list_id"] is None:
             return 0
         cutoff = int(now.timestamp()) - self.cfg["cooldownDays"] * 86400
+        lid = info["list_id"]
         with self._lock:
             r = self._db.execute(
                 "select count(*) from list_members m"
-                " where m.list_id = ? and m.role = 0"
-                "   and m.address not in (select address from suppressed)"
-                "   and not exists ("
-                "     select 1 from send_log s where s.recipient = m.address"
-                "       and s.status <> 'failed' and s.created_ts > ?)",
-                (info["list_id"], cutoff)).fetchone()
+                " where m.list_id = ?" + AVAILABLE, (lid, lid, cutoff)
+            ).fetchone()
         return int(r[0] or 0)
 
     def ready_count(self, list_id, now: datetime) -> int:
@@ -1025,12 +1131,8 @@ class Budget:
         with self._lock:
             r = self._db.execute(
                 "select count(*) from list_members m"
-                " where m.list_id = ? and m.role = 0"
-                "   and m.address not in (select address from suppressed)"
-                "   and not exists ("
-                "     select 1 from send_log s where s.recipient = m.address"
-                "       and s.status <> 'failed' and s.created_ts > ?)",
-                (list_id, cutoff)).fetchone()
+                " where m.list_id = ?" + AVAILABLE,
+                (list_id, list_id, cutoff)).fetchone()
         return int(r[0] or 0)
 
     # ----------------------------------------------------------- login

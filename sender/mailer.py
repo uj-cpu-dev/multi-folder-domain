@@ -201,7 +201,8 @@ class Mailer:
         self._connect = connect
 
     def send_one(self, sender: str, recipient: str, message: Message,
-                 now: datetime, test_copy: bool = False) -> Result:
+                 now: datetime, test_copy: bool = False,
+                 list_id: int | None = None) -> Result:
         who = self._ids.get(sender)
         if who is None:
             return Result(False, UNKNOWN_SENDER,
@@ -218,7 +219,8 @@ class Mailer:
             if not check.ready:
                 return Result(False, DOMAIN_NOT_READY, check.summary())
 
-        claim = self._budget.claim(sender, recipient, now, test_copy)
+        claim = self._budget.claim(sender, recipient, now, test_copy,
+                                   list_id)
         if not claim.allowed:
             return Result(False, claim.reason, claim.detail)
 

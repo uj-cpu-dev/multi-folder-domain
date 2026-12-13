@@ -376,13 +376,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(fmt % args, flush=True)
 
-    def _send(self, status, body, ctype="text/html; charset=utf-8"):
+    def _send(self, status, body, ctype="text/html; charset=utf-8",
+              headers=()):
         raw = body.encode()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in headers or ():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -445,7 +448,8 @@ class Handler(BaseHTTPRequestHandler):
         if tab not in {"dash", "messages", "lists", "inbox", "activity",
                        "settings"}:
             tab = "dash"
-        sender = (query.get("sender") or [""])[0]
+        scope = self._scope(query)
+        sender = scope or (query.get("sender") or [""])[0]
         subject = body = list_id = note = ""
         wanted = (query.get("draft") or [""])[0]
         if wanted and ledger is not None:
@@ -467,13 +471,17 @@ class Handler(BaseHTTPRequestHandler):
                     subject, body = live["subject"], live["html"]
                     list_id = "" if live["list_id"] is None \
                         else str(live["list_id"])
-        self._send(200 if ok else 503, ui.page(
+        page = ui.page(
             title="Sender", ok=ok, headline=headline, detail=detail,
             ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
             msgs=_msgs, now=datetime.now(timezone.utc), active=tab,
+            scope=scope,
             compose={"sender": sender, "subject": subject, "body": body,
                      "list_id": list_id, "note": note,
-                     "columns": self._columns(ledger, list_id)}))
+                     "columns": self._columns(ledger, list_id)})
+        extra = ([("Set-Cookie", self._remember_scope(scope))]
+                 if "domain" in query else [])
+        self._send(200 if ok else 503, page, headers=extra)
 
     # ------------------------------------------------------------ login
 
@@ -574,6 +582,33 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode("utf-8", "replace")
         return {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
 
+    SCOPE_COOKIE = "sender_domain"
+
+    def _scope(self, query=None) -> str:
+        """Which domain the page is showing, from the URL or last time.
+
+        A query parameter alone would be lost the moment a tab is
+        clicked, since the tabs switch client-side. A cookie alone
+        could not be linked to. So the URL wins when it says anything,
+        and otherwise the last choice is remembered.
+        """
+        if query and "domain" in query:
+            want = (query.get("domain") or [""])[0].strip()
+            return want if want in _ids else ""
+        raw = self.headers.get("Cookie", "") or ""
+        for part in raw.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == self.SCOPE_COOKIE:
+                value = value.strip()
+                return value if value in _ids else ""
+        return ""
+
+    def _remember_scope(self, scope: str):
+        # Session-length, not persistent: it is a view preference, and
+        # one that should not outlive the sign-in it was made under.
+        return (f"{self.SCOPE_COOKIE}={scope}; Path=/; SameSite=Lax"
+                + ("; Secure" if self._secure() else ""))
+
     def _columns(self, ledger, list_id):
         """What the Insert field menu offers: the chosen list's columns."""
         lists = ledger.lists() if ledger is not None else []
@@ -584,7 +619,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _render(self, status=200, *, active="messages", sender="",
                 subject="", body="", list_id="", note="", note_kind="ok",
-                confirm_test="", funnel_rows=None, list_note=""):
+                confirm_test="", funnel_rows=None, list_note="",
+                scope=None):
         ok, headline, detail = check_bucket()
         ledger, why = budget()
         if ledger is None:
@@ -601,6 +637,7 @@ class Handler(BaseHTTPRequestHandler):
             ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
             msgs=_msgs, now=datetime.now(timezone.utc), active=active,
             list_note=list_note, funnel_rows=funnel_rows,
+            scope=self._scope() if scope is None else scope,
             compose={"sender": sender or (sorted(_ids)[0] if _ids else ""),
                      "subject": subject, "body": body,
                      "list_id": list_id, "note": note,
@@ -663,7 +700,13 @@ class Handler(BaseHTTPRequestHandler):
                          "class has lost its look. Put those styles in "
                          "style=\"...\" on the tags themselves. ")
 
-        if sender not in _ids:
+        # The domain in view wins over the form. A posted sender that
+        # disagrees with the page would arm a domain the person was not
+        # looking at, and they would not find out until the mail went.
+        scope = self._scope()
+        if scope:
+            sender = scope
+        elif sender not in _ids:
             sender = sorted(_ids)[0] if _ids else ""
 
         def back(extra="", status=200, kind="ok", confirm=""):

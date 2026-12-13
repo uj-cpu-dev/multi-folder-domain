@@ -68,8 +68,10 @@ class FakePost:
         self.sent = []
         self.fail = fail
 
-    def send_one(self, sender, recipient, message, now):
-        claim = self.ledger.claim(sender, recipient, now)
+    def send_one(self, sender, recipient, message, now,
+                 test_copy=False, list_id=None):
+        claim = self.ledger.claim(sender, recipient, now, test_copy,
+                                  list_id)
         if not claim.allowed:
             return mailer.Result(False, claim.reason, claim.detail)
         if self.fail:

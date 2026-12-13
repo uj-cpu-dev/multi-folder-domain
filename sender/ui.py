@@ -198,7 +198,8 @@ a{color:var(--c-send)}
   font-variant-numeric:tabular-nums}
 .domlist{padding:2px 4px 6px}
 .domrow{display:flex;align-items:center;gap:10px;width:100%;background:none;
-  border:0;padding:7px 8px;border-radius:10px;cursor:pointer;text-align:left}
+  border:0;padding:7px 8px;border-radius:10px;cursor:pointer;text-align:left;
+  text-decoration:none;box-sizing:border-box}
 .domrow:hover,.domrow[aria-pressed="true"]{background:var(--rail-card-2)}
 .domrow[aria-pressed="true"] .dnm{color:var(--rail-ink);font-weight:600}
 .domav{width:26px;height:26px;border-radius:9px;flex:none;display:grid;
@@ -208,6 +209,15 @@ a{color:var(--c-send)}
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsub{display:block;font-size:10px;color:var(--rail-soft);opacity:.72}
 .st{width:7px;height:7px;border-radius:50%;flex:none;display:inline-block}
+.inscope{display:inline-flex;align-items:center;gap:8px;padding:5px 11px 5px 7px;
+  border-radius:99px;background:var(--card);border:1px solid var(--line);
+  font-size:12px;color:var(--soft);text-decoration:none;white-space:nowrap}
+.inscope b{color:var(--ink);font-weight:600;font-family:var(--mono);
+  font-size:11.5px}
+.inscope .dotx{width:8px;height:8px;border-radius:50%;flex:none}
+.inscope .clear{color:var(--soft);font-size:14px;line-height:1;opacity:.6}
+.inscope:hover .clear{opacity:1}
+@media(max-width:700px){.inscope b{display:none}}
 .flagline{display:flex;gap:8px;align-items:flex-start;font-size:12px;
   line-height:1.45;color:var(--soft)}
 .flagline + .flagline{margin-top:7px}
@@ -342,6 +352,10 @@ label.lbl{display:block;font-size:10px;font-weight:600;color:var(--faint);
 .ribbon{background:var(--card);border:1px solid var(--line);border-radius:12px;
   padding:7px 14px;font-size:11.5px;color:var(--soft);text-align:center;
   margin:0 20px 2px}
+.ribbon.r-live{background:var(--tint-no);border-color:var(--bad);
+  color:var(--bad);font-weight:600;letter-spacing:.01em}
+.ribbon.r-test{background:var(--tint-hm);border-color:var(--line);
+  color:var(--warn)}
 .scopetag{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;
   background:var(--card);border:1px solid var(--line);border-radius:999px;
   padding:4px 11px;color:var(--soft)}
@@ -367,6 +381,8 @@ ICONS = {
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
     "domains": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18"/>',
 }
+
+MAX_DOMAINS = 10
 
 SECTIONS = [("dash", "Dashboard"), ("messages", "Compose"),
             ("lists", "Lists"), ("inbox", "Inbox"),
@@ -456,7 +472,8 @@ def chart(history: list[dict[str, Any]], send_days: list[int]) -> str:
 
 # ── sidebar ──────────────────────────────────────────────────────────
 
-def sidebar(ledger, ids: dict, gate, now: datetime, active: str) -> str:
+def sidebar(ledger, ids: dict, gate, now: datetime, active: str,
+            scope: str = "") -> str:
     nav = []
     for key, label in SECTIONS:
         cur = ' aria-current="page"' if key == active else ""
@@ -470,12 +487,14 @@ def sidebar(ledger, ids: dict, gate, now: datetime, active: str) -> str:
     caps = ledger.cfg["_caps"] if ledger else {}
     total = sum(caps.values()) if caps else 0
     rows.append(
-        '<button class=domrow aria-pressed="true" onclick="scope(this,null)">'
+        f'<a class=domrow href="/?tab={E(active)}"'
+        f' aria-pressed="{"false" if scope else "true"}">'
         '<span class=domav style="background:linear-gradient(140deg,'
         'var(--c-send),var(--c-reply))">ALL</span><span class=dmeta>'
         '<span class=dnm style="font-family:var(--display);font-size:13px">'
-        f'All domains</span><span class=dsub>{total} a day combined</span></span>'
-        '<span class="st off"></span></button>')
+        f'All domains</span><span class=dsub>{total} a day combined, '
+        f'{len(ids)} of {MAX_DOMAINS} used</span></span>'
+        '<span class="st off"></span></a>')
     for i, (name, who) in enumerate(sorted(ids.items())):
         a, b = palette[i % len(palette)]
         try:
@@ -486,12 +505,14 @@ def sidebar(ledger, ids: dict, gate, now: datetime, active: str) -> str:
         except Exception:                                      # noqa: BLE001
             dot, sub = "hm", "DNS could not be checked"
         rows.append(
-            f'<button class=domrow onclick="scope(this,\'{E(who.domain)}\')">'
-            f'<span class=domav style="background:linear-gradient(140deg,{a},{b})">'
+            f'<a class=domrow href="/?tab={E(active)}&domain={E(name)}"'
+            f' aria-pressed="{"true" if scope == name else "false"}">'
+            f'<span class=domav style="background:'
+            f'linear-gradient(140deg,{a},{b})">'
             f'{E(who.domain[:2].upper())}</span><span class=dmeta>'
             f'<span class=dnm>{E(who.domain)}</span>'
             f'<span class=dsub>{E(sub)}</span></span>'
-            f'<span class="st {dot}"></span></button>')
+            f'<span class="st {dot}"></span></a>')
 
     allowed, _why, detail = (ledger.window_state(now) if ledger
                              else (False, "", "no config"))
@@ -804,8 +825,8 @@ def inbox_view() -> str:
             'domain, and right now that would happen silently.</div></div>')
 
 
-def activity_view(ledger) -> str:
-    rows = ledger.recent(40)
+def activity_view(ledger, scope: str = "") -> str:
+    rows = ledger.recent(40, sender=scope or None)
     if not rows:
         return ('<div class=card><div class=ch><h2>Activity</h2></div>' +
                 todo("empty", "The ledger is empty",
@@ -907,9 +928,10 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
          gate, smtp: dict, now: datetime, msgs: dict | None = None,
          active: str = "dash", send_note: str = "", list_note: str = "",
          results: str = "", compose: dict | None = None,
-         funnel_rows=None) -> str:
+         funnel_rows=None, scope: str = "") -> str:
     msgs = msgs or {}
     compose = compose or {}
+    scope = scope if scope in (ids or {}) else ""
     if ledger is None:
         body = (f'<div class=card><div class=ch><h2>{E(headline)}</h2></div>'
                 f'<div class="note bad">{E(detail)}</div></div>')
@@ -923,19 +945,50 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
             f'<section class="view{" on" if active=="dash" else ""}" id=dash>'
             f'{alert}{dashboard(ledger, ids, gate, now)}</section>'
             f'<section class="view{" on" if active=="lists" else ""}" id=lists>'
-            f'{composeui.lists_view(ledger, funnel_rows, list_note)}</section>'
+            f'{composeui.lists_view(ledger, funnel_rows, list_note, now)}'
+            f'</section>'
             f'<section class="view{" on" if active=="messages" else ""}"'
             f' id=messages>'
-            f'{composeui.compose_view(ledger, ids, now, **compose)}</section>'
+            f'{composeui.compose_view(ledger, ids, now, scope=scope, **compose)}'
+            f'</section>'
             f'<section class="view" id=inbox>{inbox_view()}</section>'
             f'<section class="view{" on" if active=="activity" else ""}" id=activity>'
-            f'{activity_view(ledger)}</section>'
+            f'{activity_view(ledger, scope)}</section>'
             f'<section class="view" id=settings>'
             f'{settings_view(ledger, ids, gate, smtp)}</section>')
-        side = sidebar(ledger, ids, gate, now, active)
+        side = sidebar(ledger, ids, gate, now, active, scope)
 
     # Built without backslashes inside the f-string: that is a syntax error
     # on Python before 3.12, and this file has to parse wherever it is read.
+    # The ribbon was hardcoded to say sending was limited to
+    # testRecipients. In live mode that is a reassurance that is not
+    # true, on the one page that can mail strangers — so it reads the
+    # actual setting now.
+    mode = (ledger.cfg.get("mode") if ledger else "") or "?"
+    if mode == "test":
+        ribbon_cls = "r-test"
+        ribbon = ("Test mode. Nothing can reach anyone except the "
+                  "addresses in testRecipients.")
+    elif mode == "live":
+        ribbon_cls = "r-live"
+        ribbon = ("LIVE. Armed runs go to real addresses on your lists. "
+                  "Test copies still go only to testRecipients.")
+    else:
+        ribbon_cls = "r-test"
+        ribbon = "Sending rules are not loaded, so nothing will send."
+
+    # Which domain you are in, on every tab, with a way out of it.
+    if scope and scope in ids:
+        who = ids[scope]
+        chip = (f'<a class=inscope href="/?tab={E(active)}" '
+                f'title="Show all domains again">'
+                f'<span class=dotx style="background:var(--c-send)"></span>'
+                f'in <b>{E(who.domain)}</b>'
+                f'<span class=clear>&times;</span></a>')
+    else:
+        chip = ('<a class=inscope href="/?tab=settings">'
+                '<span class=dotx style="background:var(--faint)"></span>'
+                f'all <b>{len(ids)}</b> domains</a>' if ids else "")
     CUR = ' aria-current="page"'
     topnav = "".join(
         "<button" + (CUR if k == active else "")
@@ -963,6 +1016,7 @@ catch(e){{}}
   <div class=logo><span class=mk>SND</span><b>Sender</b></div>
   <nav class=topnav>{topnav}</nav>
   <div class=grow></div>
+  {chip}
   <button class=iconbtn onclick="toggleTheme()" title="Light or dark"
     aria-label="Switch between light and dark">
     <svg class=t-light viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -975,7 +1029,7 @@ catch(e){{}}
       0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M16 17l5-5-5-5M21 12H10"/>
       </svg></button></form>
 </div>
-<div class=ribbon>Live. Sends only to the addresses in testRecipients.</div>
+<div class="ribbon {ribbon_cls}">{ribbon}</div>
 <div class=frame>{side}<div class=panel>{views}</div></div>
 <script>
 function toggleTheme(){{
@@ -999,13 +1053,8 @@ function go(id){{
 /* The switcher hides anything belonging to another domain, and the Send
    form is disabled until one is chosen, so a message can never leave
    without you having said which domain it leaves from. */
-function scope(btn,name){{
-  document.querySelectorAll('.domrow').forEach(function(b){{
-    b.setAttribute('aria-pressed','false')}});
-  btn.setAttribute('aria-pressed','true');
-  var tag=document.getElementById('scopename');
-  if(tag) tag.textContent = name || 'All domains';
-  document.querySelectorAll('[data-domain]').forEach(function(el){{
-    el.style.display=(!name||el.dataset.domain===name)?'':'none';}});
-}}
+// The domain rows are links now. Scoping is decided by the server and
+// rendered into every tab, because the old version only relabelled
+// things in the browser: the numbers, the log and the compose box all
+// carried on showing everything.
 </script>{composeui.SCRIPT}</body></html>"""

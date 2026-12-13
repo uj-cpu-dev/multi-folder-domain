@@ -178,15 +178,49 @@ def _steps(has_body, tested_at, armed, remaining, window_text):
                f"{remaining} on the list. {window_text}"))
 
 
+def _pick_domain(ledger, ids: dict, now, note: str,
+                 note_kind: str) -> str:
+    """Which domain am I writing as? Asked, never assumed."""
+    msg = f'<div class="note {note_kind}">{E(note)}</div>' if note else ""
+    cards = ""
+    for name in sorted(ids):
+        who = ids[name]
+        live = ledger.armed(name, now)
+        if live and live.get("paused"):
+            state, cls = "paused", "p-hm"
+        elif live:
+            state, cls = f"armed, {ledger.remaining(name, now)} to go", "p-ok"
+        else:
+            state, cls = "nothing armed today", "p-no"
+        cards += (
+            f'<a class=pickrow href="/?tab=messages&domain={E(name)}">'
+            f'<span class=dmeta><b>{E(who.domain)}</b>'
+            f'<em>{E(who.header)}</em></span>'
+            f'<span class="pill {cls}">{E(state)}</span></a>')
+    return (
+        msg +
+        '<div class=card><div class=ch><h2>Which domain?</h2></div>'
+        '<p class=hint style="margin:0 0 13px">A message is armed for one '
+        'domain at a time, and each one runs on its own &mdash; arming '
+        'here does not touch the others. Pick one to write as.</p>'
+        + cards + '</div>')
+
+
 def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
                  body: str, list_id, note: str = "", note_kind: str = "ok",
-                 confirm_test: str = "", columns=()) -> str:
+                 confirm_test: str = "", columns=(), scope: str = "") -> str:
     """The whole flow: write, test, arm."""
     if not ids:
         return ('<div class=card><div class=ch><h2>Compose</h2></div>'
                 '<p class=hint>No sender is configured, so there is '
                 'nothing to write from.</p></div>')
-    sender = sender if sender in ids else sorted(ids)[0]
+    # Arming belongs to exactly one domain. With none picked and more
+    # than one to choose from, show the choice rather than quietly
+    # defaulting — the failure mode of guessing is arming the wrong
+    # domain and not noticing until the mail has gone.
+    if not scope and len(ids) > 1:
+        return _pick_domain(ledger, ids, now, note, note_kind)
+    sender = scope or (sender if sender in ids else sorted(ids)[0])
     who = ids[sender]
     armed = ledger.armed(sender, now)
     tested_at = ledger.tested(sender, subject, body)
@@ -338,7 +372,8 @@ def compose_view(ledger, ids: dict, now, *, sender: str, subject: str,
         '</div></div></form>')
 
 
-def lists_view(ledger, funnel_rows=None, note: str = "") -> str:
+def lists_view(ledger, funnel_rows=None, note: str = "",
+               now=None) -> str:
     lists = ledger.lists()
     msg = f'<div class="note bad">{E(note)}</div>' if note else ""
 
@@ -354,20 +389,41 @@ def lists_view(ledger, funnel_rows=None, note: str = "") -> str:
                   f'<div class=funnel>{rows}</div></div>')
 
     if lists:
-        body = "".join(
-            '<div class=listrow><div><b>' + E(l["name"]) + '</b>'
-            f'<em>{l["usable"]} to send'
-            + (f', {l["total"] - l["usable"]} held' if l["total"] > l["usable"]
-               else "")
-            + (f' &middot; from {E(l["source"])}' if l["source"] else "")
-            + '</em>'
-            + ('<em>columns: ' + E(", ".join(l["columns"])) + '</em>'
-               if l["columns"] else "")
-            + '</div>'
-            '<form method=post action="/list-delete">'
-            f'<input type=hidden name=id value="{l["id"]}">'
-            '<button class="btn ghost" type=submit>Delete</button>'
-            '</form></div>' for l in lists)
+        parts = []
+        for l in lists:
+            p = (ledger.list_progress(l["id"], now)
+                 if now is not None else None)
+            bar = ""
+            if p and p["total"]:
+                done = round(100 * p["sent"] / p["total"])
+                who = ", ".join(f"{k} {v}" for k, v in sorted(p["by"].items()))
+                bar = (
+                    f'<div class=bar><span style="width:{done}%"></span></div>'
+                    f'<em><b>{p["sent"]}</b> sent'
+                    + (f' ({E(who)})' if who else "")
+                    + f' &middot; <b>{p["left"]}</b> still to go'
+                    + (f' &middot; {p["cooling"]} waiting out the cooldown'
+                       if p["cooling"] else "")
+                    + (f' &middot; {p["held"]} role addresses held'
+                       if p["held"] else "")
+                    + '</em>')
+            parts.append(
+                '<div class=listrow><div><b>' + E(l["name"]) + '</b>'
+                + (f'<em>from {E(l["source"])}</em>' if l["source"] else "")
+                + bar
+                + ('<em>columns: ' + E(", ".join(l["columns"])) + '</em>'
+                   if l["columns"] else "")
+                + '</div>'
+                '<form method=post action="/list-delete">'
+                f'<input type=hidden name=id value="{l["id"]}">'
+                '<button class="btn ghost" type=submit>Delete</button>'
+                '</form></div>')
+        body = ("".join(parts)
+                + '<p class=hint style="margin:13px 0 0">A list is a queue. '
+                  'Whichever domain reaches an address first takes it, and '
+                  'no other domain can send to it again from this list '
+                  '&mdash; so the same CSV can be shared without anyone '
+                  'hearing from you twice.</p>')
     else:
         body = ('<p class=hint>No lists yet. Upload a CSV and every cell '
                 'is scanned for an address &mdash; it does not need a '
@@ -771,6 +827,17 @@ CSS = """
  padding:11px 17px;font:600 13.5px sans-serif;cursor:pointer}
 .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .btn[disabled]{opacity:.42;cursor:not-allowed}
+.bar{height:5px;border-radius:99px;background:var(--track);margin:7px 0 5px;
+ overflow:hidden}
+.bar span{display:block;height:100%;background:var(--grad)}
+.pickrow{display:flex;align-items:center;gap:12px;padding:13px 2px;
+ border-top:1px solid var(--line);text-decoration:none;color:var(--ink)}
+.pickrow:first-of-type{border-top:0}
+.pickrow:hover b{color:var(--c-send)}
+.pickrow .dmeta{flex:1;min-width:0}
+.pickrow b{display:block;font-size:13.5px;font-family:var(--mono)}
+.pickrow em{font-style:normal;display:block;color:var(--soft);font-size:12px;
+ margin-top:2px}
 .restored{display:flex;gap:10px;align-items:center;flex-wrap:wrap;
  margin:13px 0 0;padding:9px 12px;border-radius:9px;font-size:12.5px;
  background:var(--tint-note);border:1px solid var(--line);color:var(--soft)}

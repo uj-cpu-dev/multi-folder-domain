@@ -81,9 +81,12 @@ def one_pass(ledger, post, sender: str, now: datetime,
             out.detail = str(exc)
             break
 
+        # The list goes with the send, so the ledger can answer "has
+        # anyone taken this address off this list" for every domain.
         result = post.send_one(
             sender, target["address"],
-            mailer.Message(subject=subject, text=text, html=html), now)
+            mailer.Message(subject=subject, text=text, html=html), now,
+            list_id=armed["list_id"])
         if result.sent:
             out.sent += 1
         else:

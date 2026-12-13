@@ -246,6 +246,12 @@ def _text(entry: dict, field: str, name: str) -> str:
     return value.strip()
 
 
+# Ten is a working limit, not a technical one: past that the shared
+# provider ceiling means each domain gets so few a day that none of them
+# warms up properly, and the page stops being readable at a glance.
+MAX_SENDERS = 10
+
+
 def identities(cfg: dict[str, Any]) -> dict[str, Identity]:
     """Who each sender is. Raises ConfigFileError on anything unclear.
 
@@ -257,6 +263,16 @@ def identities(cfg: dict[str, Any]) -> dict[str, Identity]:
     if not isinstance(senders, dict) or not senders:
         raise ConfigFileError("'senders' must be an object with at least one "
                               "sender in it.")
+    if len(senders) > MAX_SENDERS:
+        # Refusing to start fails the healthcheck and rolls the release
+        # back, which is the right outcome: the alternative is picking
+        # ten of them on your behalf and leaving the rest quietly not
+        # sending, with nothing on the page to say which.
+        extra = ", ".join(sorted(senders)[MAX_SENDERS:])
+        raise ConfigFileError(
+            f"'senders' lists {len(senders)} domains and the limit is "
+            f"{MAX_SENDERS}. Nothing is guessed here — remove some, or "
+            f"raise MAX_SENDERS deliberately. Over the limit: {extra}.")
 
     out: dict[str, Identity] = {}
     for name, entry in senders.items():
