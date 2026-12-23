@@ -87,13 +87,40 @@
     "label": "Tracking number",
     "state": "out_for_delivery",
     "status": "Out for delivery",
-    "statusNote": "In transit",
+    "statusNote": "On the van with Daniel. He has 9 stops before yours.",
     "etaLabel": "Expected today",
-    "eta": "28/12/2026",
+    "eta": "14:00 – 16:00",
     "currentStep": 3
   },
 
   "updated": "Updated 4 minutes ago",
+  "lookup": {
+    "_comment": [
+      "The page only shows the parcel to someone who arrived with the right",
+      "number in the address: /tracking/?n=482199307744",
+      "",
+      "Anything else is a dead end and the parcel is never put on the page.",
+      "Spaces, dashes, lower case and the ORS prefix are all forgiven, so",
+      "'ors 4821-9930-7744' matches just as well.",
+      "",
+      "requireNumber: false lets you open /tracking/ bare while building.",
+      "Set it back to true before this goes anywhere near a real customer.",
+      "",
+      "And be clear with the intern about what this is. data.json sits at a",
+      "public address — anyone can open /tracking/data.json and read it. This",
+      "stops the page claiming a stranger's parcel is yours. It is not a lock.",
+      "A real one asks the server for one parcel by number and lets the",
+      "server decide what comes back."
+    ],
+    "requireNumber": true,
+    "refLabel": "Tracking number",
+    "noNumberTitle": "Enter your tracking number",
+    "noNumberBody": "This page needs a tracking number to show you anything. It's on your collection receipt and in the confirmation email — 12 digits, starting ORS.",
+    "notFoundTitle": "We can't find that number",
+    "notFoundBody": "Check it against your confirmation email — it's easy to drop a digit. If a parcel was booked in the last hour it may not be on the system yet. Still stuck? Give us a ring and we'll look it up.",
+    "backLabel": "Try another number",
+    "backHref": "/"
+  },
 
   "actions": {
     "_comment": [

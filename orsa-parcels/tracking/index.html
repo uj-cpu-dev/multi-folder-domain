@@ -306,16 +306,18 @@
       </p>
     </footer>
 
-    <!-- shown only if data.json can't be read -->
+    <!-- One box, three jobs: data.json wouldn't load, no number was given,
+     or the number given isn't this parcel. Wording comes from data.json. -->
     <div class="oops" id="oops" hidden>
       <div class="oops__box">
-        <h2>data.json didn't load</h2>
+        <h2 id="oopstitle">data.json didn't load</h2>
         <p id="oopswhy"></p>
-        <p class="oops__hint">
+        <p class="oops__hint" id="oopshint">
           A browser won't read a local file over <code>file://</code>. Serve the
           folder — Live Server, or the container on the server — and it will
           work.
         </p>
+        <p><a class="alert__action" id="oopsaction" hidden></a></p>
       </div>
     </div>
 
@@ -411,6 +413,81 @@
           return "ORS " + digits.replace(/(.{4})/g, "$1 ").trim();
         }
 
+        /* Just the digits, for comparing. "ors 4182-9937-0045" and
+           "ORS 4182 9937 0045" both come out as "418299370045". */
+        function digitsOf(input) {
+          return String(input || "")
+            .replace(/^\s*ORS/i, "")
+            .replace(/\D/g, "");
+        }
+
+        /* The box at the end of the page, used for all three dead ends.
+           Nothing from the parcel is ever passed in here. */
+        function showBox(title, body, hint, action) {
+          document.getElementById("oopstitle").textContent = title;
+          document.getElementById("oopswhy").textContent = body || "";
+          var h = document.getElementById("oopshint");
+          if (hint === null) {
+            h.hidden = true;
+          } else if (hint !== undefined) {
+            h.textContent = hint;
+            h.hidden = false;
+          }
+          var a = document.getElementById("oopsaction");
+          if (action && action.label) {
+            a.textContent = action.label;
+            a.href = action.href || "/";
+            a.hidden = false;
+          } else {
+            a.hidden = true;
+          }
+          document.getElementById("oops").hidden = false;
+        }
+
+        /* The header keeps working on a dead end — brand, theme switch —
+           but it must never show the real parcel's number. */
+        function applyBrand(d) {
+          var brand = (d && d.brand) || {};
+          slot("brandName", brand.name || "");
+          slot("brandThin", brand.nameThin || "");
+          if (brand.accent) root.style.setProperty("--acid", brand.accent);
+          if (brand.accentDeep)
+            root.style.setProperty("--acid-deep", brand.accentDeep);
+          if (brand.accentInk)
+            root.style.setProperty("--acid-ink", brand.accentInk);
+        }
+
+        /* A dead end: hide the whole page body and show the box only.
+           render() is never called, so no parcel data reaches the DOM. */
+        function deadEnd(d, which, typedLabel) {
+          var copy = (d && d.lookup) || {};
+          applyBrand(d);
+          slot("refLabel", copy.refLabel || "Tracking number");
+          slot("reference", typedLabel || "—");
+          document.querySelector("main.stage").hidden = true;
+          document.querySelector("footer.foot").hidden = true;
+          document.title =
+            (which === "notFound"
+              ? copy.notFoundTitle || "Not found"
+              : copy.noNumberTitle || "Track a parcel") +
+            " — " +
+            ((d.brand || {}).name || "") +
+            ((d.brand || {}).nameThin || "");
+          showBox(
+            which === "notFound"
+              ? copy.notFoundTitle || "We can't find that number"
+              : copy.noNumberTitle || "Enter your tracking number",
+            which === "notFound"
+              ? copy.notFoundBody || ""
+              : copy.noNumberBody || "",
+            null,
+            {
+              label: copy.backLabel || "Track a parcel",
+              href: copy.backHref || "/",
+            },
+          );
+        }
+
         // Anything data.json doesn't define falls back to something sensible,
         // so a typo in a state name can never leave the page blank.
         var FALLBACK_STATE = { tone: "good", badge: "Tracking", live: true };
@@ -458,13 +535,6 @@
           slot("helpLine", help.line || "");
           slot("updated", d.updated || "");
           document.getElementById("updatedsep").hidden = !d.updated;
-
-          var typed = new URLSearchParams(location.search).get("n");
-          if (typed && typed.trim()) {
-            var tidy = tidyReference(typed);
-            slot("reference", tidy);
-            document.title = titleFor(tidy); // tab matches what's on screen
-          }
 
           document
             .getElementById("livetag")
@@ -651,10 +721,33 @@
               );
             return r.json();
           })
-          .then(render)
+          .then(function (d) {
+            /* The gate. A tracking page is only allowed to show a parcel to
+               someone who already knew its number. Anything else is a dead
+               end — and render() is never reached, so nothing about the
+               parcel is put on the page at all.
+
+               Worth being straight about what this is: data.json sits at a
+               public address, so anyone can open it directly. This stops the
+               page lying to people. It is not a lock. The real version asks
+               a server for one parcel by number, and the server decides. */
+            var lookup = d.lookup || {};
+            var typed = new URLSearchParams(location.search).get("n");
+            var want = digitsOf((d.parcel || {}).reference);
+            var got = digitsOf(typed);
+
+            if (!typed || !typed.trim()) {
+              // requireNumber: false lets you open the page bare while building
+              if (lookup.requireNumber === false) return render(d);
+              return deadEnd(d, "noNumber", "—");
+            }
+            if (!want || got !== want) {
+              return deadEnd(d, "notFound", tidyReference(typed));
+            }
+            render(d);
+          })
           .catch(function (err) {
-            document.getElementById("oopswhy").textContent = err.message;
-            document.getElementById("oops").hidden = false;
+            showBox("data.json didn't load", err.message);
           });
       })();
     </script>
