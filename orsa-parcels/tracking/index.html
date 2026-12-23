@@ -233,6 +233,10 @@
               <a class="alert__action" id="alertaction" hidden></a>
             </div>
           </aside>
+
+          <!-- What the recipient can do about it. Built from data.json →
+           actions. The links reuse .alert__action, so no new CSS. -->
+          <p class="statusActions" id="actions" hidden></p>
         </div>
 
         <!-- From → To. Only appears when data.json has a route block. -->
@@ -295,6 +299,10 @@
         <a id="helpmail" href="#"></a>
         <span class="foot__sep" aria-hidden="true">·</span>
         <a id="helptel" href="#"></a>
+        <span class="foot__sep" id="updatedsep" aria-hidden="true" hidden
+          >·</span
+        >
+        <span data-slot="updated"></span>
       </p>
     </footer>
 
@@ -388,6 +396,21 @@
           return n;
         }
 
+        /* A number can arrive from the home page's tracking box as
+           ?n=418299370045, or pasted with dashes, lower case, or already
+           carrying the ORS prefix. They should all end up looking the
+           same as the one printed on the receipt.
+
+           Anything with no digits in it at all is shown back as typed,
+           rather than silently swallowed — if someone pastes nonsense
+           they should see their nonsense, not an empty box. */
+        function tidyReference(input) {
+          var raw = String(input).trim();
+          var digits = raw.replace(/^ORS/i, "").replace(/\D/g, "");
+          if (!digits) return raw;
+          return "ORS " + digits.replace(/(.{4})/g, "$1 ").trim();
+        }
+
         // Anything data.json doesn't define falls back to something sensible,
         // so a typo in a state name can never leave the page blank.
         var FALLBACK_STATE = { tone: "good", badge: "Tracking", live: true };
@@ -400,11 +423,15 @@
           var help = d.help || {};
           var alert = d.alert || null;
 
-          document.title =
-            (parcel.reference || "Tracking") +
-            " — " +
-            (brand.name || "") +
-            (brand.nameThin || "");
+          function titleFor(ref) {
+            return (
+              (ref || "Tracking") +
+              " — " +
+              (brand.name || "") +
+              (brand.nameThin || "")
+            );
+          }
+          document.title = titleFor(parcel.reference);
 
           if (brand.accent) root.style.setProperty("--acid", brand.accent);
           if (brand.accentDeep)
@@ -429,11 +456,14 @@
           slot("eventsTitle", d.eventsTitle || "Journey");
           slot("footer", d.footer || "");
           slot("helpLine", help.line || "");
+          slot("updated", d.updated || "");
+          document.getElementById("updatedsep").hidden = !d.updated;
 
           var typed = new URLSearchParams(location.search).get("n");
           if (typed && typed.trim()) {
-            typed = typed.trim();
-            slot("reference", /^ORS/i.test(typed) ? typed : "ORS " + typed);
+            var tidy = tidyReference(typed);
+            slot("reference", tidy);
+            document.title = titleFor(tidy); // tab matches what's on screen
           }
 
           document
@@ -480,6 +510,23 @@
           } else {
             box.hidden = true;
           }
+
+          /* what you can do about it ------------------------------------
+             An action with a "when" list only appears in those states. */
+          var actionBox = document.getElementById("actions");
+          actionBox.textContent = "";
+          var shown = ((d.actions || {}).items || []).filter(function (a) {
+            if (!a.label) return false;
+            if (!Array.isArray(a.when)) return true;
+            return a.when.indexOf(parcel.state) !== -1;
+          });
+          shown.forEach(function (a, i) {
+            if (i) actionBox.appendChild(el("span", "foot__sep", "·"));
+            var link = el("a", "alert__action", a.label);
+            link.href = a.href || "#";
+            actionBox.appendChild(link);
+          });
+          actionBox.hidden = shown.length === 0;
 
           /* progress ----------------------------------------------------- */
           // A step marked "now" wins; otherwise fall back to currentStep.
@@ -533,7 +580,20 @@
           /* facts ------------------------------------------------------- */
           var facts = document.getElementById("facts");
           facts.textContent = "";
-          (d.details || []).forEach(function (row) {
+
+          /* Proof of delivery joins the facts once the parcel has actually
+             landed, so the panel is empty of it until then. These rows go
+             first, because once it's delivered they're what you came for. */
+          var proof = d.proof || {};
+          // "auto" (or missing) → appear once the state is a complete one.
+          // true → always. false → never, even when delivered.
+          var mode = proof.show === undefined ? "auto" : proof.show;
+          var showProof = mode === true || (mode !== false && !!def.complete);
+          var rows = (showProof ? proof.rows || [] : []).concat(
+            d.details || [],
+          );
+
+          rows.forEach(function (row) {
             var pair = el(
               "div",
               "facts__row" + (row.tone ? " is-" + row.tone : ""),

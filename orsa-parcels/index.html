@@ -7,6 +7,7 @@
     <meta
       name="description"
       content="Collection from your door, tracked the whole way, delivered when we said it would be. Next day, economy and pallet freight across the UK and EU."
+      id="metadesc"
     />
     <meta name="theme-color" content="#0b0d10" id="themecolor" />
 
@@ -17,6 +18,10 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="index.css" />
+
+    <!-- The config has to be read before the page is drawn.
+         It sets one global: window.SITE -->
+    <script src="config.js"></script>
 
     <!-- Runs before the first paint so a chosen theme never flashes the other one. -->
     <script>
@@ -48,11 +53,14 @@
             </svg>
           </span>
           <span class="brand__word"
-            >Orsa<span class="brand__thin">Parcels</span></span
+            ><span data-bind="brand.name">Orsa</span
+            ><span class="brand__thin" data-bind="brand.nameThin"
+              >Parcels</span
+            ></span
           >
         </a>
 
-        <nav class="nav__links" aria-label="Primary">
+        <nav class="nav__links" aria-label="Primary" data-list="nav.links">
           <a href="#services">Services</a>
           <a href="#how">How it works</a>
           <a href="#coverage">Coverage</a>
@@ -96,8 +104,12 @@
             </span>
           </button>
 
-          <a class="btn btn--ghost" href="#track">Track a parcel</a>
-          <a class="btn btn--solid" href="#quote">Get a quote</a>
+          <a class="btn btn--ghost" href="#track" data-bind="nav.ghostButton"
+            >Track a parcel</a
+          >
+          <a class="btn btn--solid" href="#quote" data-bind="nav.solidButton"
+            >Get a quote</a
+          >
         </div>
       </div>
     </header>
@@ -110,33 +122,44 @@
 
         <div class="shell hero__inner">
           <p class="eyebrow">
-            <span class="dot"></span> Collecting across the UK &amp; EU, seven
-            days a week
+            <span class="dot"></span>
+            <span data-bind="hero.eyebrow"
+              >Collecting across the UK &amp; EU, seven days a week</span
+            >
           </p>
 
           <h1 class="hero__title">
-            Parcels that arrive
-            <span class="hero__accent">when we said</span>
-            they would.
+            <span data-bind="hero.titleLead">Parcels that arrive</span>
+            <span class="hero__accent" data-bind="hero.titleAccent"
+              >when we said</span
+            >
+            <span data-bind="hero.titleTail">they would.</span>
           </h1>
 
-          <p class="hero__lede">
+          <p class="hero__lede" data-bind="hero.lede">
             Door-to-door collection, one tracking number from pickup to
             signature, and a person on the end of the phone when something needs
             a human.
           </p>
 
-          <!-- Submits to the tracking screen in this same site: /tracking/ -->
           <form
             class="track"
             id="track"
             action="/tracking/"
             method="get"
             novalidate
+            data-bind-action="tracking.action"
           >
-            <label class="track__label" for="trackno">Tracking number</label>
+            <label class="track__label" for="trackno" data-bind="tracking.label"
+              >Tracking number</label
+            >
             <div class="track__field">
-              <span class="track__prefix" aria-hidden="true">ORS</span>
+              <span
+                class="track__prefix"
+                aria-hidden="true"
+                data-bind="tracking.prefix"
+                >ORS</span
+              >
               <input
                 class="track__input"
                 id="trackno"
@@ -147,9 +170,10 @@
                 spellcheck="false"
                 placeholder="0000 0000 0000"
                 aria-describedby="trackhint"
+                data-bind-placeholder="tracking.placeholder"
               />
               <button class="track__go" type="submit">
-                Track
+                <span data-bind="tracking.button">Track</span>
                 <svg
                   viewBox="0 0 20 20"
                   fill="none"
@@ -163,13 +187,13 @@
                 </svg>
               </button>
             </div>
-            <p class="track__hint" id="trackhint">
+            <p class="track__hint" id="trackhint" data-bind="tracking.hint">
               Your number is on the collection receipt and in the confirmation
               email.
             </p>
           </form>
 
-          <ul class="hero__facts">
+          <ul class="hero__facts" data-list="hero.facts">
             <li><strong>3</strong><span>service levels</span></li>
             <li><strong>7</strong><span>days a week</span></li>
             <li>
@@ -184,65 +208,33 @@
       <section class="section" id="services">
         <div class="shell">
           <header class="section__head">
-            <p class="kicker">Services</p>
-            <h2 class="section__title">Three ways to send it.</h2>
-            <p class="section__lede">
+            <p class="kicker" data-bind="services.kicker">Services</p>
+            <h2 class="section__title" data-bind="services.title">
+              Three ways to send it.
+            </h2>
+            <p class="section__lede" data-bind="services.lede">
               Same collection, same tracking, same people. The difference is how
               fast it moves.
             </p>
           </header>
 
-          <div class="cards">
+          <!-- Cards are built from config.services.items -->
+          <div class="cards" data-list="services.items">
             <article class="card">
               <p class="card__tag">Next day</p>
               <h3 class="card__title">Overnight</h3>
               <p class="card__body">
                 Booked before the afternoon cut-off, collected the same day,
-                delivered the next working day. For the ones that can't wait.
+                delivered the next working day.
               </p>
               <ul class="card__list">
                 <li>Pre-noon option available</li>
-                <li>Signature on delivery</li>
-                <li>Live tracking from collection</li>
               </ul>
               <p class="card__price">
                 <span>from</span> £8.40 <small>/ parcel</small>
               </p>
             </article>
-
-            <article class="card card--feature">
-              <p class="card__tag">Most used</p>
-              <h3 class="card__title">Economy</h3>
-              <p class="card__body">
-                Two to three working days, the same care, noticeably less money.
-                What most of our customers send most of the time.
-              </p>
-              <ul class="card__list">
-                <li>Two to three working days</li>
-                <li>Signature on delivery</li>
-                <li>Live tracking from collection</li>
-              </ul>
-              <p class="card__price">
-                <span>from</span> £4.90 <small>/ parcel</small>
-              </p>
-            </article>
-
-            <article class="card">
-              <p class="card__tag">Heavy &amp; bulk</p>
-              <h3 class="card__title">Pallet &amp; freight</h3>
-              <p class="card__body">
-                Quarter, half and full pallets, tail-lift where you need it.
-                Quoted properly rather than guessed from a weight band.
-              </p>
-              <ul class="card__list">
-                <li>Tail-lift on request</li>
-                <li>Booked delivery windows</li>
-                <li>Dedicated contact per account</li>
-              </ul>
-              <p class="card__price"><span>quoted</span> per load</p>
-            </article>
           </div>
-          <!-- Replace the prices above with your real rate card. -->
         </div>
       </section>
 
@@ -250,36 +242,17 @@
       <section class="section section--alt" id="how">
         <div class="shell">
           <header class="section__head">
-            <p class="kicker">How it works</p>
-            <h2 class="section__title">
+            <p class="kicker" data-bind="how.kicker">How it works</p>
+            <h2 class="section__title" data-bind="how.title">
               Three steps, and then it's our problem.
             </h2>
           </header>
 
-          <ol class="steps">
+          <ol class="steps" data-list="how.steps">
             <li class="step">
               <p class="step__no">01</p>
               <h3 class="step__title">Book it</h3>
-              <p class="step__body">
-                Tell us where it's going and roughly what it weighs. You get a
-                price before you commit, not after.
-              </p>
-            </li>
-            <li class="step">
-              <p class="step__no">02</p>
-              <h3 class="step__title">We collect</h3>
-              <p class="step__body">
-                From your door, your unit or your shop, in a window you chose.
-                No printing labels at the post office.
-              </p>
-            </li>
-            <li class="step">
-              <p class="step__no">03</p>
-              <h3 class="step__title">It arrives</h3>
-              <p class="step__body">
-                One tracking number the whole way, a photo or signature at the
-                door, and a real person if it goes sideways.
-              </p>
+              <p class="step__body">Tell us where it's going.</p>
             </li>
           </ol>
         </div>
@@ -289,27 +262,23 @@
       <section class="section" id="coverage">
         <div class="shell coverage">
           <div class="coverage__copy">
-            <p class="kicker">Coverage</p>
-            <h2 class="section__title">Mainland UK, Ireland and the EU.</h2>
-            <p class="section__lede">
-              Daily collections across England, Scotland and Wales, with
-              Northern Ireland, the Republic and the EU on scheduled services.
-              Highlands, islands and offshore postcodes are quoted individually
-              — we'd rather tell you the real price than surprise you with a
-              surcharge.
+            <p class="kicker" data-bind="coverage.kicker">Coverage</p>
+            <h2 class="section__title" data-bind="coverage.title">
+              Mainland UK, Ireland and the EU.
+            </h2>
+            <p class="section__lede" data-bind="coverage.lede">
+              Daily collections across England, Scotland and Wales.
             </p>
-            <a class="btn btn--solid btn--lg" href="#quote"
+            <a
+              class="btn btn--solid btn--lg"
+              href="#quote"
+              data-bind="coverage.button"
               >Check your postcode</a
             >
           </div>
 
-          <ul class="coverage__list">
+          <ul class="coverage__list" data-list="coverage.regions">
             <li><span>GB</span> England, Scotland, Wales</li>
-            <li><span>NI</span> Northern Ireland</li>
-            <li><span>IE</span> Republic of Ireland</li>
-            <li><span>EU</span> Scheduled European services</li>
-            <li><span>IOM</span> Isle of Man &amp; Channel Islands</li>
-            <li><span>HI</span> Highlands &amp; Islands, quoted</li>
           </ul>
         </div>
       </section>
@@ -319,37 +288,30 @@
         <div class="cta__glow" aria-hidden="true"></div>
         <div class="shell cta__inner">
           <div class="cta__copy">
-            <p class="kicker">Get a quote</p>
-            <h2 class="cta__title">Tell us the two postcodes.</h2>
-            <p class="cta__lede">
-              A price, not a range. Usually back within the hour on a working
-              day, and a person reads every one.
+            <p class="kicker" data-bind="quote.kicker">Get a quote</p>
+            <h2 class="cta__title" data-bind="quote.title">
+              Tell us the two postcodes.
+            </h2>
+            <p class="cta__lede" data-bind="quote.lede">
+              A price, not a range.
             </p>
-            <ul class="cta__points">
+            <ul class="cta__points" data-list="quote.points">
               <li>No account, no sign-up</li>
-              <li>The price we quote is the price we charge</li>
-              <li>Held for seven days</li>
             </ul>
           </div>
 
-          <!-- ────────────────────────────────────────────────────────────
-           THE ONE THING TO CHANGE: action="" below.
-
-           The form posts normally, so it works with JavaScript off.
-           It needs somewhere to post to. Three honest options:
-
-             1. A form service — Formspree, Basin, Formcarry. Paste the
-                endpoint they give you into action=". Nothing else to do.
-             2. Your own endpoint, if you add a small API later.
-             3. Nothing yet — leave action="" and it posts back to this
-                page, which does nothing useful. Don't ship it like that.
-
-           Until you've set it, the form looks finished but goes nowhere.
-           ──────────────────────────────────────────────────────────── -->
-          <form class="quote" action="" method="post">
+          <!-- Where this posts is now set in config.js → quote.action -->
+          <form
+            class="quote"
+            action=""
+            method="post"
+            data-bind-action="quote.action"
+          >
             <div class="quote__pair">
               <label class="field">
-                <span class="field__label">Collect from</span>
+                <span class="field__label" data-bind="quote.fields.fromLabel"
+                  >Collect from</span
+                >
                 <input
                   class="field__in"
                   name="from"
@@ -358,10 +320,13 @@
                   placeholder="E8 3DL"
                   autocomplete="postal-code"
                   spellcheck="false"
+                  data-bind-placeholder="quote.fields.fromPlaceholder"
                 />
               </label>
               <label class="field">
-                <span class="field__label">Deliver to</span>
+                <span class="field__label" data-bind="quote.fields.toLabel"
+                  >Deliver to</span
+                >
                 <input
                   class="field__in"
                   name="to"
@@ -369,13 +334,16 @@
                   required
                   placeholder="M20 2RN"
                   spellcheck="false"
+                  data-bind-placeholder="quote.fields.toPlaceholder"
                 />
               </label>
             </div>
 
             <div class="quote__pair">
               <label class="field">
-                <span class="field__label">Weight</span>
+                <span class="field__label" data-bind="quote.fields.weightLabel"
+                  >Weight</span
+                >
                 <span class="field__unit">
                   <input
                     class="field__in"
@@ -386,18 +354,27 @@
                     required
                     placeholder="2.4"
                     inputmode="decimal"
+                    data-bind-placeholder="quote.fields.weightPlaceholder"
                   />
-                  <span class="field__suffix" aria-hidden="true">kg</span>
+                  <span
+                    class="field__suffix"
+                    aria-hidden="true"
+                    data-bind="quote.fields.weightUnit"
+                    >kg</span
+                  >
                 </span>
               </label>
               <label class="field">
-                <span class="field__label">Service</span>
+                <span class="field__label" data-bind="quote.fields.serviceLabel"
+                  >Service</span
+                >
                 <span class="field__select">
-                  <select class="field__in" name="service">
-                    <option>Overnight</option>
-                    <option selected>Economy</option>
-                    <option>Pallet &amp; freight</option>
-                    <option>Not sure — tell me</option>
+                  <select
+                    class="field__in"
+                    name="service"
+                    data-list="quote.serviceOptions"
+                  >
+                    <option>Economy</option>
                   </select>
                   <svg
                     viewBox="0 0 20 20"
@@ -415,7 +392,9 @@
             </div>
 
             <label class="field">
-              <span class="field__label">Where shall we send the price?</span>
+              <span class="field__label" data-bind="quote.fields.emailLabel"
+                >Where shall we send the price?</span
+              >
               <input
                 class="field__in"
                 name="email"
@@ -423,18 +402,23 @@
                 required
                 placeholder="you@company.com"
                 autocomplete="email"
+                data-bind-placeholder="quote.fields.emailPlaceholder"
               />
             </label>
 
             <label class="field">
               <span class="field__label"
-                >Anything we should know? <em>optional</em></span
+                ><span data-bind="quote.fields.notesLabel"
+                  >Anything we should know?</span
+                >
+                <em>optional</em></span
               >
               <textarea
                 class="field__in"
                 name="notes"
                 rows="2"
                 placeholder="Fragile, tail-lift needed, goes out every Friday…"
+                data-bind-placeholder="quote.fields.notesPlaceholder"
               ></textarea>
             </label>
 
@@ -450,7 +434,7 @@
             </p>
 
             <button class="btn btn--solid btn--lg quote__go" type="submit">
-              Send it
+              <span data-bind="quote.button">Send it</span>
               <svg
                 viewBox="0 0 20 20"
                 fill="none"
@@ -465,8 +449,15 @@
             </button>
 
             <p class="quote__small">
-              Rather talk? <a href="tel:+440000000000">+44 0000 000000</a>. We
-              don't pass your details to anyone.
+              <span data-bind="quote.smallPrintBefore">Rather talk? </span
+              ><a
+                href="tel:+440000000000"
+                data-bind="contact.phone"
+                data-bind-href="contact.phoneHref"
+                >+44 0000 000000</a
+              ><span data-bind="quote.smallPrintAfter"
+                >. We don't pass your details to anyone.</span
+              >
             </p>
           </form>
         </div>
@@ -477,49 +468,272 @@
       <div class="shell foot__inner">
         <div class="foot__brand">
           <span class="brand__word"
-            >Orsa<span class="brand__thin">Parcels</span></span
+            ><span data-bind="brand.name">Orsa</span
+            ><span class="brand__thin" data-bind="brand.nameThin"
+              >Parcels</span
+            ></span
           >
-          <p>UK &amp; EU courier. Collection, tracking, delivery.</p>
+          <p data-bind="footer.tagline">
+            UK &amp; EU courier. Collection, tracking, delivery.
+          </p>
         </div>
 
         <nav class="foot__cols" aria-label="Footer">
-          <div>
+          <!-- These columns are built from config.footer.columns -->
+          <div data-list="footer.columns" data-list-inline="true">
             <h3>Services</h3>
             <a href="#services">Next day</a>
-            <a href="#services">Economy</a>
-            <a href="#services">Pallet &amp; freight</a>
           </div>
           <div>
-            <h3>Company</h3>
-            <a href="#how">How it works</a>
-            <a href="#coverage">Coverage</a>
-            <a href="#quote">Get a quote</a>
-          </div>
-          <div>
-            <h3>Contact</h3>
-            <a href="mailto:hello@orsaparcels.com">hello@orsaparcels.com</a>
-            <a href="tel:+440000000000">+44 0000 000000</a>
+            <h3 data-bind="footer.contactHeading">Contact</h3>
+            <a
+              href="mailto:hello@orsaparcels.com"
+              data-bind="contact.email"
+              data-bind-href="contact.emailHref"
+              >hello@orsaparcels.com</a
+            >
+            <a
+              href="tel:+440000000000"
+              data-bind="contact.phone"
+              data-bind-href="contact.phoneHref"
+              >+44 0000 000000</a
+            >
           </div>
         </nav>
       </div>
 
       <div class="shell foot__base">
-        <p>&copy; 2026 Orsa Parcels</p>
-        <p class="foot__mono">orsaparcels.com</p>
+        <p data-bind="footer.copyright">&copy; 2026 Orsa Parcels</p>
+        <p class="foot__mono" data-bind="brand.domain">orsaparcels.com</p>
       </div>
     </footer>
 
     <!-- ─────────────────────────────────────────────────────────────
-     The only JavaScript on the page. Two jobs:
-       1. the light / dark switch, remembered between visits
-       2. putting the cursor in the tracking box when someone
-          clicks "Track a parcel"
-     Everything else still works with this file deleted.
-     ───────────────────────────────────────────────────────────── -->
+     THE RENDERER — this is the bit worth reading.
+
+     It does three jobs:
+       1. finds every element with data-bind and puts a config
+          value into it
+       2. finds every element with data-list and builds the
+          repeated bits (cards, steps, regions…) from an array
+       3. the light/dark switch, as before
+
+     Nothing here knows anything about couriers or prices. It only
+     knows how to move values from config.js into the page. That
+     separation is the whole point.
+     ───────────────────────────────────────────────────────────── */ -->
     <script>
       (function () {
         "use strict";
 
+        /* ── 0. Is the config even here? ───────────────────────── */
+        if (!window.SITE) {
+          document.body.insertAdjacentHTML(
+            "afterbegin",
+            '<p style="background:#b00020;color:#fff;padding:12px 16px;margin:0;font:600 14px system-ui">' +
+              "config.js did not load. The page is showing its fallback text." +
+              "</p>",
+          );
+          console.error("[render] window.SITE is missing. Is config.js there?");
+          return;
+        }
+
+        var SITE = window.SITE;
+
+        /* Build the link versions of email and phone, so you only
+           have to type each one once in the config. */
+        SITE.contact = SITE.contact || {};
+        SITE.contact.emailHref = "mailto:" + (SITE.contact.email || "");
+        SITE.contact.phoneHref =
+          "tel:" + String(SITE.contact.phone || "").replace(/[\s()-]/g, "");
+
+        /* The service dropdown is built from the services themselves,
+           so renaming a service renames its option too. The featured
+           service is the one pre-selected. Typing the list out twice
+           is how a config file quietly goes out of date. */
+        SITE.quote = SITE.quote || {};
+        SITE.quote.serviceOptions = ((SITE.services || {}).items || [])
+          .map(function (s) {
+            return { label: s.title, selected: !!s.feature };
+          })
+          .concat(
+            SITE.quote.serviceExtraOption
+              ? [{ label: SITE.quote.serviceExtraOption, selected: false }]
+              : [],
+          );
+
+        /* ── 1. Look up a value by its dotted path ─────────────────
+           "contact.email" → SITE.contact.email
+           Returns undefined if any step is missing.            */
+        function valueAt(path) {
+          return path.split(".").reduce(function (obj, key) {
+            return obj == null ? undefined : obj[key];
+          }, SITE);
+        }
+
+        /* Missing keys are reported, never silently blanked.
+           The page keeps whatever text was already in the HTML. */
+        function missing(path, el) {
+          console.warn('[render] nothing in config for "' + path + '"', el);
+        }
+
+        /* ── 2. Simple text and attribute binding ──────────────── */
+        function bindText() {
+          document.querySelectorAll("[data-bind]").forEach(function (el) {
+            var path = el.getAttribute("data-bind");
+            var v = valueAt(path);
+            if (v === undefined) return missing(path, el);
+            el.textContent = v;
+          });
+
+          [
+            ["data-bind-href", "href"],
+            ["data-bind-action", "action"],
+            ["data-bind-placeholder", "placeholder"],
+          ].forEach(function (pair) {
+            document
+              .querySelectorAll("[" + pair[0] + "]")
+              .forEach(function (el) {
+                var path = el.getAttribute(pair[0]);
+                var v = valueAt(path);
+                if (v === undefined) return missing(path, el);
+                el.setAttribute(pair[1], v);
+              });
+          });
+        }
+
+        /* ── 3. The repeated bits ──────────────────────────────────
+           Each builder takes one item from an array and returns
+           the HTML element for it. Same classes as before, so the
+           stylesheet never has to change.                      */
+
+        function el(tag, className, text) {
+          var node = document.createElement(tag);
+          if (className) node.className = className;
+          if (text !== undefined) node.textContent = text;
+          return node;
+        }
+
+        var builders = {
+          "nav.links": function (item) {
+            var a = el("a", null, item.label);
+            a.href = item.href;
+            return a;
+          },
+
+          "hero.facts": function (item) {
+            var li = el("li");
+            li.appendChild(el("strong", null, item.value));
+            li.appendChild(el("span", null, item.label));
+            return li;
+          },
+
+          "services.items": function (item) {
+            var card = el(
+              "article",
+              item.feature ? "card card--feature" : "card",
+            );
+            card.appendChild(el("p", "card__tag", item.tag));
+            card.appendChild(el("h3", "card__title", item.title));
+            card.appendChild(el("p", "card__body", item.body));
+
+            var ul = el("ul", "card__list");
+            (item.list || []).forEach(function (line) {
+              ul.appendChild(el("li", null, line));
+            });
+            card.appendChild(ul);
+
+            var price = el("p", "card__price");
+            price.appendChild(el("span", null, item.pricePrefix));
+            price.appendChild(document.createTextNode(" " + item.price + " "));
+            if (item.priceSuffix) {
+              price.appendChild(el("small", null, item.priceSuffix));
+            }
+            card.appendChild(price);
+            return card;
+          },
+
+          "how.steps": function (item) {
+            var li = el("li", "step");
+            li.appendChild(el("p", "step__no", item.no));
+            li.appendChild(el("h3", "step__title", item.title));
+            li.appendChild(el("p", "step__body", item.body));
+            return li;
+          },
+
+          "coverage.regions": function (item) {
+            var li = el("li");
+            li.appendChild(el("span", null, item.code));
+            li.appendChild(document.createTextNode(" " + item.name));
+            return li;
+          },
+
+          "quote.points": function (item) {
+            return el("li", null, item);
+          },
+
+          "quote.serviceOptions": function (item) {
+            var opt = el("option", null, item.label);
+            if (item.selected) opt.selected = true;
+            return opt;
+          },
+
+          "footer.columns": function (item) {
+            var div = el("div");
+            div.appendChild(el("h3", null, item.heading));
+            (item.links || []).forEach(function (link) {
+              var a = el("a", null, link.label);
+              a.href = link.href;
+              div.appendChild(a);
+            });
+            return div;
+          },
+        };
+
+        function bindLists() {
+          document.querySelectorAll("[data-list]").forEach(function (host) {
+            var path = host.getAttribute("data-list");
+            var rows = valueAt(path);
+            var build = builders[path];
+
+            if (!Array.isArray(rows)) return missing(path, host);
+            if (!build) {
+              console.warn('[render] no builder written for "' + path + '"');
+              return;
+            }
+
+            /* footer.columns replaces the host itself rather than
+               filling it, because each column is its own <div>. */
+            if (host.hasAttribute("data-list-inline")) {
+              var parent = host.parentNode;
+              rows.forEach(function (row) {
+                parent.insertBefore(build(row), host);
+              });
+              parent.removeChild(host);
+              return;
+            }
+
+            host.textContent = ""; // clear the placeholder markup
+            rows.forEach(function (row) {
+              host.appendChild(build(row));
+            });
+          });
+        }
+
+        /* ── 4. Head bits ──────────────────────────────────────── */
+        function bindHead() {
+          if (SITE.meta && SITE.meta.title) document.title = SITE.meta.title;
+          var desc = document.getElementById("metadesc");
+          if (desc && SITE.meta && SITE.meta.description) {
+            desc.setAttribute("content", SITE.meta.description);
+          }
+        }
+
+        bindHead();
+        bindText();
+        bindLists();
+
+        /* ── 5. Theme switch (unchanged) ───────────────────────── */
         var root = document.documentElement;
         var btn = document.getElementById("theme");
         var meta = document.getElementById("themecolor");
@@ -550,13 +764,11 @@
         btn.addEventListener("click", function () {
           var next = current() === "dark" ? "light" : "dark";
 
-          // No View Transitions, or the visitor asked for less motion: just swap.
           if (!document.startViewTransition || calm.matches) {
             apply(next);
             return;
           }
 
-          // Otherwise the new theme wipes in as a circle growing out of the button.
           var box = btn.getBoundingClientRect();
           var x = box.left + box.width / 2;
           var y = box.top + box.height / 2;
@@ -586,7 +798,7 @@
             });
         });
 
-        // "Track a parcel" should land in the box, not near it.
+        /* "Track a parcel" should land in the box, not near it. */
         var field = document.getElementById("trackno");
         Array.prototype.forEach.call(
           document.querySelectorAll('a[href="#track"]'),

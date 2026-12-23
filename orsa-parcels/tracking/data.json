@@ -8,7 +8,14 @@
     "and the rest of the journey goes dashed because it is no longer known.",
     "",
     "Add your own states to the 'states' block below. A state needs a tone",
-    "(good, done, warn, bad, cool, mute) and a badge word. Nothing else."
+    "(good, done, warn, bad, cool, mute) and a badge word. Nothing else.",
+    "",
+    "NAMES AND ADDRESSES — read this before adding any.",
+    "Anyone holding the tracking number can open this page. No login. The",
+    "number is printed on the box and forwarded in emails. So the sender is",
+    "shown as a business, the destination as a postcode district, and the",
+    "recipient's name is not here at all. Show only what is already on the",
+    "outside of the parcel. Anything more belongs behind a postcode check."
   ],
 
   "brand": {
@@ -80,10 +87,49 @@
     "label": "Tracking number",
     "state": "out_for_delivery",
     "status": "Out for delivery",
-    "statusNote": "On the van with Daniel. He has 9 stops before yours.",
+    "statusNote": "In transit",
     "etaLabel": "Expected today",
-    "eta": "14:00 – 16:00",
+    "eta": "28/12/2026",
     "currentStep": 3
+  },
+
+  "updated": "Updated 4 minutes ago",
+
+  "actions": {
+    "_comment": [
+      "The small row of links under the status. Delete the whole block, or",
+      "empty the items list, and the row disappears.",
+      "Give an item \"when\": [\"state\", \"state\"] and it only shows in those",
+      "states. No \"when\" means it always shows."
+    ],
+    "items": [
+      {
+        "label": "Change the delivery day",
+        "href": "mailto:info@orsaparcels.com?subject=Change%20delivery%20day",
+        "when": [
+          "out_for_delivery",
+          "in_transit",
+          "delayed",
+          "attempted",
+          "on_hold"
+        ]
+      },
+      {
+        "label": "Leave it in a safe place",
+        "href": "mailto:info@orsaparcels.com?subject=Safe%20place",
+        "when": ["out_for_delivery", "in_transit", "attempted"]
+      },
+      {
+        "label": "Send it to a pickup point",
+        "href": "mailto:info@orsaparcels.com?subject=Pickup%20point",
+        "when": ["in_transit", "delayed", "attempted", "on_hold"]
+      },
+      {
+        "label": "Report a problem",
+        "href": "mailto:info@orsaparcels.com?subject=Problem",
+        "when": ["delivered", "damaged", "lost", "needs_you"]
+      }
+    ]
   },
 
   "alert": {
@@ -101,79 +147,104 @@
     {
       "label": "Booked",
       "short": "Booked",
-      "at": "Mon 09:12",
+      "at": "Wed 08:12",
       "state": "done"
     },
     {
       "label": "Collected",
       "short": "Picked up",
-      "at": "Mon 16:40",
+      "at": "Wed 10:40",
       "state": "done"
     },
     {
       "label": "At the depot",
       "short": "Depot",
-      "at": "Mon 23:05",
+      "at": "Wed 13:05",
       "state": "done"
     },
     {
-      "label": "On the van",
+      "label": "En route Airport",
       "short": "On the van",
-      "at": "Tue 07:18",
+      "at": "Wed 15:18",
       "state": "now"
     },
-    { "label": "Delivered", "short": "Done", "at": "", "state": "pending" }
+    {
+      "label": "Delivered",
+      "short": "Done",
+      "at": "",
+      "state": "pending"
+    }
   ],
 
   "route": {
     "_comment": "Fills the big space in the status panel. Delete the block and the space closes up.",
     "fromLabel": "Collected from",
-    "from": "Hackney, E8",
+    "from": "Abu Dhabi, Dubai",
     "toLabel": "Going to",
-    "to": "Didsbury, M20",
-    "via": "via Northampton"
+    "to": "Montreal, Canada",
+    "via": "via France"
   },
 
   "details": [
-    { "label": "Service", "value": "Overnight", "icon": "clock" },
-    { "label": "Weight", "value": "2.4 kg", "icon": "scales" },
+    { "label": "Sent by", "value": "Wells Supplies Ltd", "icon": "boxes" },
+    { "label": "Their order", "value": "#DUB-CAN-0976", "icon": "pen" },
+    { "label": "Service", "value": "4 days", "icon": "clock" },
+    { "label": "Weight", "value": "25 kg", "icon": "scales" },
     { "label": "Pieces", "value": "1 of 1", "icon": "boxes" },
     { "label": "On arrival", "value": "Signature", "icon": "pen" }
   ],
 
+  "proof": {
+    "_comment": [
+      "Proof of delivery. These rows join the facts panel, but only once the",
+      "parcel's state is a complete one — so right now you won't see them.",
+      "Change parcel.state to 'delivered' and they appear.",
+      "",
+      "show: \"auto\" = appear when the state is complete (what you want)",
+      "show: true   = always on, handy while you're building",
+      "show: false  = never, even once delivered",
+      "",
+      "A first name and initial is the most that should ever go in 'Signed by'.",
+      "Never a full name, never an address."
+    ],
+    "show": "auto",
+    "rows": [
+      { "label": "Delivered", "value": "Tue 14:32", "icon": "clock" },
+      { "label": "Left", "value": "In the porch", "icon": "pin" },
+      { "label": "Signed by", "value": "J. Okafor", "icon": "pen" },
+      { "label": "Photo", "value": "Taken at the door", "icon": "shield" }
+    ]
+  },
+
   "eventsTitle": "Journey",
   "events": [
     {
-      "time": "Tue 07:18",
-      "place": "Manchester",
-      "text": "Loaded for delivery"
+      "_comment": "An event can take \"tone\": \"warn\" or \"bad\" — used below for the failed attempt.",
+      "time": "Wed 15:18",
+      "place": "DXB Cargo Village, Dubai",
+      "text": "Loaded on van, en route to airport"
     },
     {
-      "time": "Tue 05:02",
-      "place": "Manchester",
-      "text": "Arrived at the local depot"
+      "time": "Wed 13:05",
+      "place": "JAFZA, Dubai",
+      "text": "Arrived and sorted at the regional depot"
     },
     {
-      "time": "Mon 23:05",
-      "place": "Northampton",
-      "text": "Sorted at the national hub"
-    },
-    {
-      "time": "Mon 16:40",
-      "place": "London E8",
+      "time": "Wed 10:40",
+      "place": "Al Quoz, Dubai",
       "text": "Collected from the sender"
     },
     {
-      "time": "Mon 09:12",
+      "time": "Wed 08:12",
       "place": "Online",
-      "text": "Booked and label created"
+      "text": "Booked and waybill created"
     }
   ],
 
   "help": {
     "line": "Something not right?",
-    "email": "hello@orsaparcels.com",
-    "phone": "+44 0000 000000"
+    "email": "info@orsaparcels.com",
+    "phone": "+971 4 097 1749"
   },
 
   "footer": "Updates land here within a few minutes of each scan."
