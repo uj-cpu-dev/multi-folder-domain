@@ -89,7 +89,7 @@
     "status": "Out for delivery",
     "statusNote": "",
     "etaLabel": "Expected today",
-    "eta": "14:00 – 16:00",
+    "eta": "28/12/2026",
     "currentStep": 3
   },
 
@@ -245,6 +245,13 @@
 
   "eventsTitle": "Journey",
   "events": [
+    {
+      "_comment": "An event can take \"tone\": \"warn\" or \"bad\" — used below for the failed attempt.",
+      "time": "Sat 19:10",
+      "place": "Roissy-Charles de Gaulle, France",
+      "text": "Held at customs — duty and tax payment required before clearance",
+      "tone": "warn"
+    },
     {
       "time": "Sat 16:45",
       "place": "Roissy-Charles de Gaulle, France",
