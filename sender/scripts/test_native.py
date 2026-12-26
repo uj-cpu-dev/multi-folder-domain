@@ -31,6 +31,13 @@ PIDFILE = os.path.join(SENDER, ".local-native.json")
 LOG = os.path.join(SENDER, ".local-native.log")
 DATA = os.path.join(SENDER, ".local-data")
 
+if os.name == "nt":
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                      # noqa: BLE001
+            pass
+
 PASS = FAIL = 0
 
 
@@ -132,6 +139,37 @@ def static_checks():
        "CONFIG_PROBE" in src and "will not load" in src, "")
     ok("deleting its own bookkeeping can never crash stop",
        "_forget(" in src and "except OSError" in src, "")
+    ok("a new sign-in is shown in a box, not one line among many",
+       "_banner(" in src and "SAVE THESE NOW" in src, "")
+    ok("the box is drawn with plain ASCII an old console can print",
+       '"+" + "-"' in src and "\u250c" not in src, "")
+    ok("it waits for you to save a new sign-in",
+       "_confirm_saved" in src and "Press Enter once you have saved" in src,
+       "")
+    ok("but it does not hang where nothing can press Enter",
+       "sys.stdin.isatty()" in src, "a redirected run must not block")
+    ok("there is a command to show the sign-in again",
+       "def show_signin" in src and '"signin"' in src, "")
+    ok("status names the user but never prints the password",
+       "_say_who" in src
+       and "password: %s signin" in src, "")
+    ok("stdout is made UTF-8 on Windows so a redirect cannot crash it",
+       "reconfigure(encoding=" in src,
+       "a tick character raises UnicodeEncodeError on the legacy code page")
+    ok("help lists the signin command",
+       "signin     show the sign-in again" in src, "")
+
+    login = open(os.path.join(SENDER, "composeui.py"),
+                 encoding="utf-8").read()
+    ok("the local sign-in page says it has its own sign-in",
+       "its own sign-in" in login, "this is how tonight happened")
+    ok("verify hands back the attempt its wrong-password check spends",
+       "clear_lockout(quiet=True)" in src,
+       "otherwise five verifies lock you out of your own copy")
+    ok("there is a way out of a lockout that keeps the password",
+       "def clear_lockout" in src and '"unlock"' in src, "")
+    ok("unlock only deletes failed attempts, nothing else",
+       "delete from logins where ok = 0" in src, "")
 
     # Ask git itself rather than string-matching the file: the pattern
     # that was there before, 'sender/.local-credentials', looked right
@@ -168,6 +206,8 @@ def main() -> int:
                            stdin=subprocess.DEVNULL if not stdin_tty else None)
         return p.stdout + p.stderr
 
+    shutil.rmtree(DATA, ignore_errors=True)
+
     saved = None
     if os.path.exists(CREDS):
         saved = open(CREDS, encoding="utf-8").read()
@@ -192,6 +232,36 @@ def main() -> int:
            "User name" in out and "Password" in out, "")
         ok("it tells you to open a browser on that machine",
            "browser" in out.lower(), "")
+
+        print("\n\033[1mTHE FIRST RUN HANDS YOU THE SIGN-IN\033[0m")
+        ok("a fresh sign-in is shown in a box",
+           "SAVE THESE NOW" in out and "+---" in out, out[-500:])
+        ok("the box names the file it is kept in",
+           ".local-credentials.json" in out, "")
+        ok("it says the sign-in is local-only, not the server's",
+           "not the sign-in the server uses" in out, "")
+        ok("it did not hang waiting for Enter with no terminal",
+           "not pausing" in out, "a redirected or scheduled run must finish")
+
+        saved_now = json.load(open(CREDS, encoding="utf-8"))
+        ok("the user name in the box is the one that was saved",
+           saved_now["user"] in out, "")
+        ok("and the password too, so it can actually be written down",
+           saved_now["password"] in out, "")
+
+        ok("it says the test attempt was taken back",
+           "taken back" in out, out[-400:])
+
+        signin = run("signin")
+        ok("signin shows it again without restarting anything",
+           saved_now["user"] in signin and saved_now["password"] in signin,
+           signin[-300:])
+        ok("signin says where to go with it", "127.0.0.1" in signin, "")
+        status = run("status")
+        ok("status names the user", saved_now["user"] in status, "")
+        ok("but status never prints the password",
+           saved_now["password"] not in status,
+           "status gets run in front of other people")
 
         print("\n\033[1mIT IS NOT ON THE NETWORK\033[0m")
         ok("it confirms the loopback bind from the app's own log",
@@ -276,6 +346,48 @@ def main() -> int:
         ok("the second start is quick because the venv is already there",
            "already there" in out, "")
         run("stop")
+
+        print("\n\033[1mLOCKING YOURSELF OUT, AND GETTING BACK IN\033[0m")
+        import sqlite3
+        db = os.path.join(DATA, "sendbudget.db")
+        con = sqlite3.connect(db)
+        now = int(time.time())
+        for _ in range(6):
+            con.execute("insert into logins (ip, at, ok) values (?,?,0)",
+                        ("127.0.0.1", now))
+        con.commit()
+        locked = con.execute(
+            "select count(*) from logins where ok = 0").fetchone()[0]
+        con.close()
+        ok("six failed attempts are on record", locked >= 6, locked)
+        out = run("unlock")
+        ok("unlock says how many it forgot", "forgot" in out, out[-300:])
+        con = sqlite3.connect(db)
+        left = con.execute(
+            "select count(*) from logins where ok = 0").fetchone()[0]
+        good_left = con.execute(
+            "select count(*) from logins where ok = 1").fetchone()[0]
+        con.close()
+        ok("the failed attempts are gone", left == 0, left)
+        ok("but the successful sign-ins are left alone", good_left >= 1,
+           good_left)
+        ok("and it reminds you the password has not changed",
+           "unchanged" in out, "")
+        ok("unlock is refused for the container copy",
+           "only applies to the copy running straight" in subprocess.run(
+               [sys.executable, SCRIPT, "unlock"], env=env, text=True,
+               capture_output=True, timeout=120,
+               stdin=subprocess.DEVNULL).stderr, "")
+
+        print("\n\033[1mWHEN THE SIGN-IN IS NOT THERE\033[0m")
+        os.path.exists(CREDS) and os.remove(CREDS)
+        out = run("signin")
+        ok("signin says plainly that nothing is saved yet",
+           "not saved anywhere" in out, out[-300:])
+        ok("and tells you the command that makes one",
+           "run_local.py" in out, "")
+        ok("status copes with no sign-in at all",
+           "no sign-in saved yet" in run("status"), "")
 
         print("\n\033[1mBROKEN SIGN-IN FILE\033[0m")
         with open(CREDS, "w", encoding="utf-8") as fh:

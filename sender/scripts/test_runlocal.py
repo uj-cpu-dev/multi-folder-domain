@@ -41,7 +41,7 @@ case "$1" in
     [ -f "$STATE/pid" ] && { kill "$(cat "$STATE/pid")" 2>/dev/null; rm -f "$STATE/pid"; sleep 0.3; }
     if [ "$1" = "--rm" ]; then   # credential generation inside the image
       [ -f @@STATE@@/GENFAIL ] && { echo "boom" >&2; exit 1; }
-      ( cd @@SENDER@@ && python3 -c "${@: -1}" ); exit $?
+      ( cd @@SENDER@@ && @@PYTHON@@ -c "${@: -1}" ); exit $?
     fi
     env=(); hostport=""
     while [ $# -gt 0 ]; do
@@ -59,7 +59,7 @@ case "$1" in
         export "${e?}"
       done
       export SENDER_CONFIG=@@SENDER@@/sender.json
-      exec python3 -u app.py ) > "$STATE/log" 2>&1 &
+      exec @@PYTHON@@ -u app.py ) > "$STATE/log" 2>&1 &
     echo $! > "$STATE/pid"; exit 0;;
   *) exit 0;;
 esac
@@ -108,7 +108,8 @@ def main() -> int:
     fake = os.path.join(fake_dir, "docker")
     with open(fake, "w", encoding="utf-8") as fh:
         fh.write(FAKE.replace("@@STATE@@", box).replace("@@DATA@@", data)
-                 .replace("@@SENDER@@", SENDER))
+                 .replace("@@SENDER@@", SENDER)
+                 .replace("@@PYTHON@@", sys.executable))
     os.chmod(fake, 0o755)
 
     creds = os.path.join(SENDER, ".local-credentials.json")
@@ -177,6 +178,9 @@ def main() -> int:
            and "run_local.py" in open(WRAPPER, encoding="utf-8").read())
         ok("and there is a .cmd for Windows",
            os.path.isfile(os.path.join(HERE, "run-local.cmd")))
+        ok("the stand-in runs the same interpreter this test checked",
+           "@@PYTHON@@" in FAKE and "python3" not in FAKE,
+           "a bare python3 may be a different one with no boto3")
 
         print("\n\033[1mWHEN SOMETHING IS WRONG\033[0m")
         open(os.path.join(box, "BROKEN"), "w").close()

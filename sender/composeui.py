@@ -976,7 +976,8 @@ def login_page(note: str = "", locked_seconds: int = 0,
     # Before a password is typed, say which copy this is. Two sign-in
     # pages that look identical is how the deployed password gets typed
     # into a copy running on a laptop, or the other way round.
-    where = ('<div class=where>On this machine, not the server.</div>'
+    where = ('<div class=where>On this machine, not the server.<br>'
+             'It has its own sign-in &mdash; run <code>signin</code> to see it.</div>'
              if local else "")
     off = " disabled" if (locked or not configured) else ""
     return (

@@ -9,6 +9,7 @@ TWO WAYS TO RUN IT
     python3 scripts/run_local.py status     is it up, and on what
     python3 scripts/run_local.py logs       follow the log
     python3 scripts/run_local.py stop       stop it, keep the data
+    python3 scripts/run_local.py signin     show the sign-in again
     python3 scripts/run_local.py clean      remove container, image, data
 
   Straight on this machine, no container at all — add `native`:
@@ -18,6 +19,8 @@ TWO WAYS TO RUN IT
     python3 scripts/run_local.py native status
     python3 scripts/run_local.py native logs
     python3 scripts/run_local.py native stop
+    python3 scripts/run_local.py native signin
+    python3 scripts/run_local.py native unlock
     python3 scripts/run_local.py native clean
 
 On Windows use `py scripts\\run_local.py native`, or just double-click
@@ -29,6 +32,15 @@ virtualisation, which most rented Windows boxes do not have. Native
 mode needs none of it: Python and nothing else. It makes its own
 virtual environment in sender/.local-venv so the machine's Python is
 left alone, and it never touches the server or its secrets.
+
+THE SIGN-IN
+The first run makes a random user name and password, shows them in a
+box and waits for you to save them. They are kept in
+sender/.local-credentials.json and reused every run after that, so the
+same details always work. Lost them? `signin` prints them again.
+They are local-only: not the server's, and nothing here can read the
+server's. Five wrong passwords locks the address out for a quarter of
+an hour; `native unlock` clears that without changing the password.
 
 WHAT EACH WAY NEEDS
   container   Docker or Podman, and this Python (standard library only)
@@ -91,6 +103,19 @@ WHEELS = ("boto3>=1.34,<2", "dnspython>=2.6,<3", "tzdata")
 COLOUR = sys.stdout.isatty() and (os.name != "nt" or
                                   os.environ.get("WT_SESSION") or
                                   os.environ.get("TERM"))
+
+if os.name == "nt":
+    # A Windows console prints any character fine, but the moment the
+    # output is piped or redirected to a file Python switches to the
+    # legacy code page and a dash or a tick raises UnicodeEncodeError
+    # — so `run-native.cmd > out.txt` would die partway through with a
+    # traceback instead of starting the app. Ask for UTF-8 and accept
+    # a replacement character over a crash.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                      # noqa: BLE001
+            pass
 
 
 def _c(code, text):
@@ -282,18 +307,72 @@ def _saved_credentials():
     return None
 
 
-def _store_credentials(made):
+def _banner(creds, title):
+    """The sign-in, in a box that cannot be scrolled past by accident.
+
+    Plain +-| rather than line-drawing characters: those come out as
+    mojibake in an older Windows console, and a broken box around the
+    one thing you need to read is worse than a plain one.
+    """
+    body = [
+        title,
+        "",
+        "  User name   %s" % creds.get("user", "?"),
+        "  Password    %s" % creds.get("password", "?"),
+    ]
+    # Never wider than 72, because a default Windows console is 80 and a
+    # box that wraps is harder to read than no box at all. The file path
+    # is the only long line, so it goes underneath rather than inside.
+    width = min(max(len(line) for line in body) + 4, 72)
+    bar = "+" + "-" * (width - 2) + "+"
+    print()
+    print("  " + bar)
+    for line in body:
+        print("  | " + line.ljust(width - 4)[:width - 4] + " |")
+    print("  " + bar)
+    print()
+    say("Kept in this file, so you can always look it up:")
+    say("  %s" % CREDS)
+
+
+def _confirm_saved():
+    """Wait, so a fresh sign-in is read rather than scrolled past.
+
+    The details are already on disk before this is called, so there is
+    nothing to lose by pressing Ctrl-C here.
+    """
+    if not sys.stdin.isatty():
+        say("(not a terminal, so not pausing — the details are above)")
+        return
+    try:
+        input("\n  Press Enter once you have saved these... ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        say("carrying on — they are in the file shown above")
+
+
+def _store_credentials(made, announce=True):
     if not str(made.get("hash", "")).startswith("scrypt$"):
         raise Stop("that hash does not look right: %r" % made.get("hash"))
-    with open(CREDS, "w", encoding="utf-8") as fh:
-        json.dump(made, fh, indent=2)
+    try:
+        with open(CREDS, "w", encoding="utf-8") as fh:
+            json.dump(made, fh, indent=2)
+    except OSError as exc:
+        raise Stop("made a sign-in but could not save it to\n  %s\n\n  %s\n\n"
+                   "  Without saving it there is nothing to sign in with "
+                   "next time." % (CREDS, exc)) from None
     try:
         # Owner-only. On Windows this is close to a no-op, which is why
         # the file is in .gitignore as well as being chmod'ed.
         os.chmod(CREDS, stat.S_IRUSR | stat.S_IWUSR)
     except OSError:
         pass
-    good("made a new one, saved to sender/.local-credentials.json")
+    if announce:
+        good("a new sign-in has been made for this machine")
+        _banner(made, "SAVE THESE NOW")
+        say("This is local-only. It is not the sign-in the server uses,")
+        say("and nothing here can read the server's.")
+        _confirm_saved()
     return made
 
 
@@ -343,11 +422,37 @@ def native_credentials() -> dict:
 
 def load_credentials(native=False) -> dict:
     if not os.path.isfile(CREDS):
-        raise Stop("sender/.local-credentials.json is missing, so I do not\n"
-                   "  know the sign-in. Start it fresh:\n    %s"
-                   % me(native))
-    with open(CREDS, encoding="utf-8") as fh:
-        return json.load(fh)
+        raise Stop("the local sign-in is not saved anywhere.\n\n"
+                   "  %s\n  is not there, so there is nothing to sign in\n"
+                   "  with. Starting it will make a new one and show it:\n"
+                   "    %s" % (CREDS, me(native)))
+    try:
+        with open(CREDS, encoding="utf-8") as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Stop("the saved sign-in could not be read:\n\n  %s\n  %s\n\n"
+                   "  Delete that file and start it again to make a new "
+                   "one." % (CREDS, exc)) from None
+    if not all(saved.get(k) for k in ("user", "password", "hash")):
+        raise Stop("the saved sign-in is incomplete:\n\n  %s\n\n"
+                   "  Delete that file and start it again to make a new "
+                   "one." % CREDS)
+    return saved
+
+
+def show_signin(native=False) -> int:
+    """Print the sign-in, any time, running or not.
+
+    The whole point of saving it to a file is being able to get it
+    back, so there has to be one command that just shows it.
+    """
+    creds = load_credentials(native)
+    _banner(creds, "YOUR SIGN-IN FOR THE LOCAL COPY")
+    print()
+    say("Open %s and sign in with these." % BASE)
+    if not (native and native_running()):
+        say("Nothing is running right now. Start it with:  %s" % me(native))
+    return 0
 
 
 # ------------------------------------------------- native: environment
@@ -759,6 +864,57 @@ def follow_native_log():
             time.sleep(0.4)
 
 
+# The wrong-password check in verify() is worth having, but it counts
+# against the five-attempts-then-locked-out rule exactly like a real
+# mistake would. Run verify five times in a quarter of an hour and you
+# would be locked out of your own copy by its own test. So the attempt
+# is taken back afterwards, and `unlock` exists for the times you lock
+# yourself out by hand.
+UNLOCK_SRC = (
+    "import os, sys, sqlite3; sys.path.insert(0, %r); "
+    "os.environ['DATA_DIR'] = %r; "
+    "os.environ['SENDER_CONFIG'] = %r; "
+    "import senderconfig; "
+    "c = sqlite3.connect(senderconfig.ledger_path()); "
+    "n = 0\n"
+    "try:\n"
+    "    n = c.execute('delete from logins where ok = 0').rowcount\n"
+    "    c.commit()\n"
+    "except sqlite3.Error:\n"
+    "    pass\n"
+    "print('CLEARED', n)"
+)
+
+
+def clear_lockout(quiet=False):
+    """Forget the failed sign-in attempts. Nothing else is touched."""
+    if not os.path.isfile(venv_python()):
+        if not quiet:
+            raise Stop("there is no local environment yet, so there is\n"
+                       "  nothing to unlock. Start it with:\n    %s"
+                       % me(native=True))
+        return 0
+    src = UNLOCK_SRC % (HERE, DATA, os.path.join(HERE, "sender.json"))
+    done = subprocess.run([venv_python(), "-c", src], cwd=HERE,
+                          capture_output=True, text=True, timeout=180)
+    out = (done.stdout or "").strip()
+    if done.returncode != 0 or "CLEARED" not in out:
+        if quiet:
+            return 0
+        raise Stop("could not clear the failed attempts:\n\n  %s"
+                   % ((done.stderr or out).strip()[-500:]))
+    n = int(out.split()[-1] or 0)
+    if not quiet:
+        if n:
+            good("forgot %d failed attempt%s — you can sign in again now"
+                 % (n, "" if n == 1 else "s"))
+        else:
+            good("there were no failed attempts to forget")
+        say("The user name and password are unchanged: %s signin"
+            % me(native=True))
+    return n
+
+
 # -------------------------------------------------------------- verify
 
 def verify(creds, native=False) -> None:
@@ -850,6 +1006,9 @@ def verify(creds, native=False) -> None:
     if native:
         check("the ledger is being written where we can see it",
               os.path.isdir(DATA), DATA)
+        # Give back the attempt the wrong-password check just spent.
+        clear_lockout(quiet=True)
+        good("the failed attempt this check made has been taken back")
 
     if fails:
         raise Stop("it is running, but not working properly:\n    "
@@ -896,14 +1055,34 @@ def report(creds, native=False):
   stop         %s stop
   logs         %s logs
   check again  %s verify
+  sign-in      %s signin      <- shows these again any time
 -------------------------------------------------------------
 """ % (BASE, browser, creds['user'], creds['password'], how, sending,
-       os.environ.get('RUNNER', 'off'), where, cmd, cmd, cmd))
+       os.environ.get('RUNNER', 'off'), where, cmd, cmd, cmd, cmd))
+
+
+
+def _say_who(native=False):
+    """Which user name to sign in as. Never the password: `status` gets
+    run in front of other people, `signin` does not."""
+    try:
+        creds = load_credentials(native)
+    except Stop:
+        say("no sign-in saved yet — starting it will make one")
+        return
+    say("sign in as '%s'  (password: %s signin)" % (creds["user"], me(native)))
 
 
 # --------------------------------------------------- native: the whole
 
 def native_main(what) -> int:
+    if what == "signin":
+        return show_signin(native=True)
+
+    if what == "unlock":
+        clear_lockout()
+        return 0
+
     if what == "status":
         info = _pidinfo()
         if native_running():
@@ -916,6 +1095,7 @@ def native_main(what) -> int:
                 "again:\n    %s" % (info["pid"], me(native=True)))
         else:
             say("not started yet. Start it with:\n    %s" % me(native=True))
+        _say_who(native=True)
         return 0
 
     if what == "logs":
@@ -975,7 +1155,8 @@ def native_main(what) -> int:
 
 # ---------------------------------------------------------------- main
 
-WORDS = ("start", "verify", "status", "logs", "stop", "restart", "clean")
+WORDS = ("start", "verify", "status", "logs", "stop", "restart", "clean",
+         "signin", "unlock")
 
 
 def main(argv) -> int:
@@ -1007,6 +1188,13 @@ def main(argv) -> int:
     if native:
         return native_main(what)
 
+    if what == "signin":
+        return show_signin()
+
+    if what == "unlock":
+        raise Stop("unlock only applies to the copy running straight on\n"
+                   "  this machine:\n    %s unlock" % me(native=True))
+
     rt = find_runtime()
 
     if what == "status":
@@ -1018,6 +1206,7 @@ def main(argv) -> int:
             say("stopped. Start it again with: %s" % me())
         else:
             say("not built yet. Start it with: %s" % me())
+        _say_who()
         return 0
 
     if what == "logs":
