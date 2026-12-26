@@ -21,7 +21,7 @@ WORKDIR /app
 RUN pip install --no-cache-dir "boto3>=1.34,<2" "dnspython>=2.6,<3" "tzdata"
 
 COPY app.py ui.py composeui.py auth.py sendbudget.py preflight.py \
-     senderconfig.py \
+     senderconfig.py proxy.py \
      mailer.py messages.py maildoc.py mailscore.py listimport.py \
      runner.py ./
 # listcheck.py is not copied: nothing imports it since the CSV scan

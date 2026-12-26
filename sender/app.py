@@ -29,6 +29,7 @@ import maildoc
 import mailer
 import messages as msgfiles
 import preflight
+import proxy
 import auth
 import composeui
 import runner
@@ -424,9 +425,17 @@ class Handler(BaseHTTPRequestHandler):
             # says only whether the box is well — no sender addresses,
             # no bucket name, no DNS detail for someone scanning.
             if not self._signed_in():
+                plain = {"ok": ok and not why}
+                if LOCAL:
+                    # Only on a local copy, which is bound to loopback:
+                    # it lets scripts/run_local.py tell "this port is my
+                    # own app" from "this port is something else" with
+                    # one HTTP question, instead of lsof or netstat,
+                    # which are not installed everywhere and answer
+                    # differently on each platform. Never on the server.
+                    plain["pid"] = os.getpid()
                 self._send(200 if (ok and not why) else 503,
-                           json.dumps({"ok": ok and not why}),
-                           "application/json")
+                           json.dumps(plain), "application/json")
                 return
             payload = {"ok": ok and not why, "bucket": BUCKET,
                        "headline": headline, "detail": detail,
@@ -467,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
             self.path.split("?", 1)[1] if "?" in self.path else "")
         tab = (query.get("tab") or ["dash"])[0]
         if tab not in {"dash", "messages", "lists", "inbox", "activity",
-                       "settings"}:
+                       "network", "settings"}:
             tab = "dash"
         scope = self._scope(query)
         sender = scope or (query.get("sender") or [""])[0]
@@ -697,6 +706,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._pause()
         if path == "/disarm":
             return self._disarm()
+        if path == "/proxy":
+            return self._proxy()
         if path == "/list-delete":
             return self._list_delete()
         if path == "/upload":
@@ -777,7 +788,8 @@ class Handler(BaseHTTPRequestHandler):
             except MessageError as exc:
                 return back(f"Not sent — {exc}", 400, kind="bad")
             post = mailer.Mailer(ledger, _ids, domain_gate(),
-                                 _smtp["host"], _smtp["port"])
+                                 _smtp["host"], _smtp["port"],
+                                 connect_for=connect_for(ledger))
             result = post.send_one(
                 sender, to,
                 mailer.Message(subject=subj, text=text, html=html),
@@ -826,6 +838,92 @@ class Handler(BaseHTTPRequestHandler):
         print(f"disarmed {sender}", flush=True)
         self._render(note="Cancelled. Nothing further will go out today "
                           "until something is armed again.")
+
+    # ----------------------------------------------------------- network
+
+    def _proxy(self):
+        """Save, test or remove one domain's SOCKS5 proxy.
+
+        Testing is done here rather than in the browser because the
+        proxy has to be opened from the machine that will do the
+        sending — an answer from anywhere else tells you nothing about
+        whether mail can get out.
+        """
+        ledger, _ = budget()
+        if ledger is None:
+            return self._render(active="network")
+        form = self._form()
+        sender = form.get("sender", "")
+        if sender not in _ids:
+            return self._render(active="network", note_kind="bad",
+                                note="That is not one of the sending "
+                                     "domains.")
+        what = form.get("do", "save")
+        now_ts = int(time.time())
+
+        if what == "clear":
+            ledger.clear_proxy(sender)
+            print(f"proxy removed for {sender}", flush=True)
+            return self._render(active="network",
+                                note="Removed. %s sends direct again, on "
+                                     "this machine's own address."
+                                     % _ids[sender].domain)
+
+        typed = form.get("proxy", "")
+        saved = ledger.proxy_for(sender)
+        try:
+            # A blank password box means "keep the one already saved",
+            # because the page is never given the password back to put
+            # in the box in the first place.
+            if typed.count(":") == 3 and typed.endswith(":") and saved:
+                typed = typed + saved.get("secret", "")
+            want = proxy.parse(typed)
+        except proxy.ProxyError as exc:
+            return self._render(active="network", note_kind="bad",
+                                note="That proxy line is not usable: %s"
+                                     % exc)
+
+        if what == "save":
+            ledger.set_proxy(sender, want.host, want.port, want.user,
+                             want.password, now_ts)
+            print(f"proxy saved for {sender}: {want.label}", flush=True)
+            return self._render(
+                active="network",
+                note="Saved for %s, and marked untested. Press Test it "
+                     "before arming anything." % _ids[sender].domain)
+
+        # Test. Saved first, so a proxy that fails its test is still
+        # on the page to be corrected rather than lost.
+        ledger.set_proxy(sender, want.host, want.port, want.user,
+                         want.password, now_ts)
+        try:
+            result = proxy.check_proxy(want, _smtp["host"], _smtp["port"])
+        except Exception as exc:                           # noqa: BLE001
+            ledger.record_proxy_test(sender, False, "",
+                                     "%s: %s" % (type(exc).__name__, exc),
+                                     now_ts)
+            return self._render(active="network", note_kind="bad",
+                                note="The test could not finish: %s" % exc)
+
+        note = proxy.summarise(result)
+        ledger.record_proxy_test(sender, result["ok"], result["exit_ip"],
+                                 note, now_ts)
+        print(f"proxy test {sender}: {note}", flush=True)
+        listed = [e["list"] for e in result.get("lists", [])
+                  if e["state"] == proxy.LISTED]
+        if not result["ok"]:
+            return self._render(active="network", note_kind="bad",
+                                note="Not usable: %s" % result["error"])
+        if listed:
+            return self._render(
+                active="network", note_kind="bad",
+                note="It works, but its address %s is LISTED on %s. "
+                     "Sending through it would be worse than sending "
+                     "direct." % (result["exit_ip"], ", ".join(listed)))
+        return self._render(
+            active="network",
+            note="Working. %s, and %s answered through it."
+                 % (note, _smtp["host"]))
 
     # ------------------------------------------------------------- lists
 
@@ -888,6 +986,28 @@ class Handler(BaseHTTPRequestHandler):
         self._render(active="lists", funnel_rows=rows)
 
 
+def connect_for(ledger):
+    """Give Mailer a way to pick each domain's connection at send time.
+
+    Read per send, not cached: a proxy saved or cleared in the Network
+    tab has to take effect on the next message, not after a restart.
+    The ledger read is a single indexed row, which is nothing beside
+    an SMTP round trip.
+    """
+    def chooser(sender):
+        try:
+            saved = ledger.proxy_for(sender)
+        except Exception as exc:                           # noqa: BLE001
+            print(f"proxy lookup failed for {sender}: {exc!r}", flush=True)
+            return None
+        if not saved:
+            return None                      # no proxy: send direct
+        return mailer.proxied_connect(
+            proxy.Proxy(saved["host"], saved["port"],
+                        saved.get("username", ""), saved.get("secret", "")))
+    return chooser
+
+
 def start_runner():
     """The loop that sends what has been armed.
 
@@ -904,7 +1024,8 @@ def start_runner():
         print(f"runner: not started, config will not load: {why}", flush=True)
         return None
     post = mailer.Mailer(ledger, _ids, domain_gate(),
-                         _smtp["host"], _smtp["port"])
+                         _smtp["host"], _smtp["port"],
+                         connect_for=connect_for(ledger))
     run = runner.Runner(ledger, post, sorted(_ids))
     run.start()
     print(f"runner: on, senders={sorted(_ids)}, mode={ledger.cfg['mode']}. "

@@ -18,7 +18,9 @@ TWO WAYS TO RUN IT
     python3 scripts/run_local.py native verify
     python3 scripts/run_local.py native status
     python3 scripts/run_local.py native logs
-    python3 scripts/run_local.py native stop
+    python3 scripts/run_local.py native stop        stop the one running
+    PORT=3001 ... native stop                      stop the one on a port
+    python3 scripts/run_local.py native stopall    stop every one of them
     python3 scripts/run_local.py native signin
     python3 scripts/run_local.py native unlock
     python3 scripts/run_local.py native clean
@@ -58,7 +60,9 @@ so the ledger quietly lands somewhere else and nothing says so. Here
 the runtime is invoked with a list of arguments and no shell, so
 nothing is reinterpreted on any platform.
 
-    PORT=3100   use another port
+    PORT=3100   insist on this port; it stops if that one is taken
+                (leave it unset and it finds a free port by itself,
+                 stopping any copy of its own that is in the way)
     RUNNER=on   let it send in the background (needs SMTP too)
 """
 from __future__ import annotations
@@ -84,6 +88,11 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CREDS = os.path.join(HERE, ".local-credentials.json")
 PORT = int(os.environ.get("PORT", "3000"))
 BASE = "http://127.0.0.1:%d" % PORT
+# Whether PORT was YOUR choice or just the fallback. It decides what
+# happens when the port is taken: a port you named is never silently
+# swapped for another one; an unnamed one may move.
+PORT_NAMED = bool(os.environ.get("PORT", "").strip())
+PORT_TRIES = 20
 
 # Native mode keeps everything it makes beside the app, all prefixed
 # .local- so one .gitignore line covers the lot.
@@ -191,12 +200,13 @@ def exists(rt) -> bool:
 
 # ----------------------------------------------------------- preflight
 
-def port_free() -> "bool | None":
+def port_free(port=None) -> "bool | None":
     """True, False, or None when the answer is genuinely unknown.
 
     A socket bind, not lsof — it is the same answer on every platform
     and needs nothing installed.
     """
+    port = PORT if port is None else port
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if os.name != "nt":
@@ -211,7 +221,7 @@ def port_free() -> "bool | None":
             # off and TIME_WAIT is the lesser problem.
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         with s:
-            s.bind(("127.0.0.1", PORT))
+            s.bind(("127.0.0.1", port))
         return True
     except OSError:
         return False
@@ -553,12 +563,136 @@ def ensure_venv():
     good("installed, and the app's imports all work")
 
 
+def _kill_cmd(pid):
+    return ("taskkill /PID %d /F" % pid if os.name == "nt"
+            else "kill -9 %d" % pid)
+
+
+def _whos_there(port):
+    """The command YOU can run to see what is holding a port.
+
+    Printed, never called: lsof and netstat are not installed
+    everywhere and say different things on each platform, which is
+    exactly why this script does not depend on them.
+    """
+    if os.name == "nt":
+        return "netstat -ano | findstr :%d" % port
+    return "lsof -nP -iTCP:%d -sTCP:LISTEN" % port
+
+
+def _probe(port, timeout=2.0):
+    """Ask whatever is on the port whether it is this app.
+
+    The local copy puts its own process id in /health, so the answer is
+    a fact rather than a guess. Returns the pid, or None for "not this
+    app, or nothing there".
+    """
+    body = ""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/health" % port,
+                                    timeout=timeout) as r:
+            body = r.read(400).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        # A copy with a broken sender.json answers 503 — still ours.
+        try:
+            body = exc.read(400).decode("utf-8", "replace")
+        except Exception:                                      # noqa: BLE001
+            return None
+    except Exception:                                          # noqa: BLE001
+        return None
+    try:
+        got = json.loads(body)
+    except ValueError:
+        return None
+    pid = got.get("pid") if isinstance(got, dict) else None
+    return pid if isinstance(pid, int) and pid > 0 else None
+
+
+def _port_state(port):
+    """('free', None), ('ours', pid) or ('other', None)."""
+    free = port_free(port)
+    pid = _probe(port)
+    if pid:
+        return "ours", pid
+    if free is True:
+        return "free", None
+    # False, or could not tell: either way, do not try to use it.
+    return "other", None
+
+
+def claim_port():
+    """Settle which port to run on, and leave it genuinely free.
+
+    A copy of this app in the way is stopped and its port taken back.
+    Anything else is left strictly alone — moved around if you did not
+    name a port, and refused if you did.
+    """
+    global PORT, BASE
+    first = PORT
+    for candidate in range(first, first + PORT_TRIES):
+        state, pid = _port_state(candidate)
+
+        if state == "ours":
+            say("port %d is this app already (process %d) — stopping it "
+                "to take the port back" % (candidate, pid))
+            _terminate(pid)
+            for _ in range(40):
+                if _probe(candidate, timeout=1.0) is None:
+                    break
+                time.sleep(0.25)
+            if _probe(candidate, timeout=1.0) is not None:
+                raise Stop("the copy on port %d (process %d) would not "
+                           "stop.\n\n  Stop it by hand:\n    %s"
+                           % (candidate, pid, _kill_cmd(pid)))
+            _forget(PIDFILE)
+            good("port %d is free again" % candidate)
+            state = "free"
+            PORT, BASE = candidate, "http://127.0.0.1:%d" % candidate
+            return
+
+        if state == "free":
+            if candidate == first:
+                good("port %d is free" % candidate)
+            else:
+                good("moved to port %d" % candidate)
+            PORT, BASE = candidate, "http://127.0.0.1:%d" % candidate
+            return
+
+        if PORT_NAMED:
+            raise Stop(
+                "you asked for port %d, and something else is on it.\n\n"
+                "  What answered:  not this app\n"
+                "  Find out what:  %s\n\n"
+                "  Or let it choose a free one for you:\n    %s"
+                % (candidate, _whos_there(candidate), me(native=True)))
+        say("port %d is busy, and it is not this app" % candidate)
+
+    raise Stop("ports %d to %d are all busy, which is unusual enough that\n"
+               "  something is probably wrong. Have a look:\n    %s"
+               % (first, first + PORT_TRIES - 1, _whos_there(first)))
+
+
+def adopt_recorded_port():
+    """Follow the running copy to whichever port it actually took.
+
+    Without this, `verify` and `signin` would look at 3000 while the
+    app sat on 3001, and report it as not running.
+    """
+    global PORT, BASE
+    if PORT_NAMED:
+        return          # you named one; that is the copy you mean
+    info = _pidinfo()
+    if info and isinstance(info.get("port"), int) and info["port"] != PORT:
+        PORT = info["port"]
+        BASE = "http://127.0.0.1:%d" % PORT
+
+
 def native_preflight():
     step("Checking this machine has what it needs")
     good("Python %d.%d.%d" % sys.version_info[:3])
     check_files(SOURCES + ("sender.json",))
     good("every file the app imports is here")
-    check_port(busy_is_ours=native_running())
+    claim_port()
 
 
 CONFIG_PROBE = (
@@ -680,6 +814,32 @@ def pid_is_ours(pid: int) -> bool:
     return "python" in (out.stdout or "").lower()
 
 
+def _terminate(pid):
+    """Ask the process to stop, then insist. Used by `stop` and by the
+    port claim, so both behave identically."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                       capture_output=True, text=True, timeout=120)
+    else:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        for _ in range(40):
+            if not pid_alive(pid):
+                break
+            time.sleep(0.25)
+        if pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    for _ in range(20):
+        if not pid_alive(pid):
+            break
+        time.sleep(0.25)
+
+
 def native_running() -> bool:
     info = _pidinfo()
     return bool(info) and pid_alive(info["pid"]) and pid_is_ours(info["pid"])
@@ -689,7 +849,10 @@ def native_running() -> bool:
 
 def start_native(creds):
     step("Starting it on this machine")
-    stop_native(quiet=True)
+    # No stop_native() here. claim_port() has already taken back the
+    # port, stopping any copy of ours that held it. Stopping "the
+    # recorded copy" as well would kill a healthy copy on a DIFFERENT
+    # port, which is exactly what running two ports is for.
     os.makedirs(DATA, exist_ok=True)
 
     env = dict(os.environ)
@@ -797,9 +960,77 @@ def check_bound_to_loopback():
         "loopback-only")
 
 
+def stop_one(port, quiet=False) -> bool:
+    """Stop whatever copy of THIS app is on a port. True if it stopped.
+
+    Asked over HTTP rather than read from the pid file, so it works on
+    a copy whose pid file was deleted, or one you started from another
+    terminal. A stranger on the port has no pid to give back, so this
+    can never stop anything that is not ours.
+    """
+    pid = _probe(port)
+    if not pid:
+        return False
+    if not quiet:
+        say("stopping the copy on port %d (process %d)" % (port, pid))
+    _terminate(pid)
+    for _ in range(40):
+        if _probe(port, timeout=1.0) is None:
+            break
+        time.sleep(0.25)
+    if _probe(port, timeout=1.0) is not None:
+        raise Stop("the copy on port %d (process %d) would not stop.\n\n"
+                   "  Stop it by hand:\n    %s"
+                   % (port, pid, _kill_cmd(pid)))
+    info = _pidinfo()
+    if info and info.get("port") == port:
+        _forget(PIDFILE)
+    return True
+
+
+def stop_all(quiet=False) -> int:
+    """Stop every copy of this app across the ports it ever uses.
+
+    For when copies have been left behind in terminals that are gone.
+    It only ever stops something that identifies itself as this app.
+    """
+    first = int(os.environ.get("PORT", "3000"))
+    stopped = 0
+    for port in range(first, first + PORT_TRIES):
+        if stop_one(port, quiet=quiet):
+            stopped += 1
+    info = _pidinfo()
+    if info and pid_alive(info["pid"]) and pid_is_ours(info["pid"]):
+        # Recorded but not answering: half dead, still holding things.
+        if not quiet:
+            say("stopping process %d, which was recorded but not answering"
+                % info["pid"])
+        _terminate(info["pid"])
+        stopped += 1
+    _forget(PIDFILE)
+    if not quiet:
+        if stopped:
+            good("stopped %d cop%s" % (stopped,
+                                       "y" if stopped == 1 else "ies"))
+        else:
+            good("there was nothing of ours running on ports %d to %d"
+                 % (first, first + PORT_TRIES - 1))
+    return stopped
+
+
 def stop_native(quiet=False):
+    # A port named on the command line wins: that is the copy you mean.
+    if PORT_NAMED and stop_one(PORT, quiet=quiet):
+        if not quiet:
+            good("stopped — the data in sender/.local-data is kept")
+        return
     info = _pidinfo()
     if not info:
+        # No note of it, but something of ours may still be on the port.
+        if stop_one(PORT, quiet=quiet):
+            if not quiet:
+                good("stopped — the data in sender/.local-data is kept")
+            return
         if not quiet:
             say("it was not running")
         return
@@ -816,33 +1047,11 @@ def stop_native(quiet=False):
                 "reused, so nothing was stopped" % pid)
         return
 
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                       capture_output=True, text=True, timeout=120)
-    else:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-        for _ in range(40):
-            if not pid_alive(pid):
-                break
-            time.sleep(0.25)
-        if pid_alive(pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-    for _ in range(20):
-        if not pid_alive(pid):
-            break
-        time.sleep(0.25)
-
+    _terminate(pid)
     _forget(PIDFILE)
     if pid_alive(pid) and pid_is_ours(pid):
         raise Stop("process %d would not stop. Stop it by hand:\n"
-                   "    %s" % (pid, "taskkill /PID %d /F" % pid
-                               if os.name == "nt" else "kill -9 %d" % pid))
+                   "    %s" % (pid, _kill_cmd(pid)))
     if not quiet:
         good("stopped — the data in sender/.local-data is kept")
 
@@ -1076,6 +1285,13 @@ def _say_who(native=False):
 # --------------------------------------------------- native: the whole
 
 def native_main(what) -> int:
+    if what in ("signin", "status", "logs", "verify", "stop"):
+        adopt_recorded_port()
+
+    if what == "stopall":
+        stop_all()
+        return 0
+
     if what == "signin":
         return show_signin(native=True)
 
@@ -1133,6 +1349,7 @@ def native_main(what) -> int:
 
     if what == "restart":
         creds = load_credentials(native=True)
+        claim_port()
         start_native(creds)
         wait_for_health_native()
         check_bound_to_loopback()
@@ -1155,8 +1372,8 @@ def native_main(what) -> int:
 
 # ---------------------------------------------------------------- main
 
-WORDS = ("start", "verify", "status", "logs", "stop", "restart", "clean",
-         "signin", "unlock")
+WORDS = ("start", "verify", "status", "logs", "stop", "stopall",
+         "restart", "clean", "signin", "unlock")
 
 
 def main(argv) -> int:
@@ -1194,6 +1411,10 @@ def main(argv) -> int:
     if what == "unlock":
         raise Stop("unlock only applies to the copy running straight on\n"
                    "  this machine:\n    %s unlock" % me(native=True))
+
+    if what == "stopall":
+        raise Stop("stopall only applies to copies running straight on\n"
+                   "  this machine:\n    %s stopall" % me(native=True))
 
     rt = find_runtime()
 

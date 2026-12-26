@@ -558,6 +558,67 @@ ok("so is the hourly limit", t["hourlyLimits"]["roofers"] == 40)
 ok("and the cooldown", t["cooldownDays"] == 14)
 b.close()
 
+print("\n\033[1mA PROXY PER DOMAIN\033[0m")
+b, _ = budget(globalDailyCap=50, senders={
+    "roofers": {"dailyCap": 25, "hourlyLimit": 20},
+    "glaziers": {"dailyCap": 25, "hourlyLimit": 20}})
+NOW = 1798300000
+
+ok("no proxy to begin with", b.proxy_for("roofers") is None)
+ok("and nothing is listed as proxied", b.proxied_senders() == [])
+
+b.set_proxy("roofers", "203.0.113.9", 1080, "bob", "s3cret", NOW)
+got = b.proxy_for("roofers")
+ok("it is saved", got["host"] == "203.0.113.9" and got["port"] == 1080)
+ok("with the user name and password the sender needs",
+   got["username"] == "bob" and got["secret"] == "s3cret")
+ok("and it starts untested", got["tested_ok"] is False
+   and got["tested_ts"] == 0)
+ok("only that domain has one", b.proxied_senders() == ["roofers"])
+ok("the other domain still sends direct",
+   b.proxy_for("glaziers") is None)
+
+shown = b.proxy_summary("roofers")
+ok("the summary has no password in it at all",
+   "secret" not in shown, str(sorted(shown)))
+ok("but it does say one is set", shown["has_secret"] is True)
+ok("and 's3cret' appears nowhere in it",
+   "s3cret" not in repr(shown), repr(shown))
+
+b.record_proxy_test("roofers", True, "203.0.113.9", "clean everywhere", NOW)
+got = b.proxy_for("roofers")
+ok("a test result is remembered", got["tested_ok"] is True
+   and got["exit_ip"] == "203.0.113.9")
+ok("along with what it said", got["note"] == "clean everywhere")
+
+# The one that matters: changing the proxy must not keep the old tick.
+b.set_proxy("roofers", "198.51.100.4", 1080, "bob", "s3cret", NOW + 60)
+got = b.proxy_for("roofers")
+ok("changing the proxy clears the old test result",
+   got["tested_ok"] is False and got["tested_ts"] == 0,
+   "a green tick from the previous proxy is worse than no tick")
+ok("and the old exit address goes with it", got["exit_ip"] == "")
+ok("the new host is in place", got["host"] == "198.51.100.4")
+
+b.set_proxy("glaziers", "198.51.100.9", 9050, now_ts=NOW)
+ok("a proxy with no credentials is allowed",
+   b.proxy_for("glaziers")["username"] == "")
+ok("and reports no password set",
+   b.proxy_summary("glaziers")["has_secret"] is False)
+ok("both are listed now", b.proxied_senders() == ["glaziers", "roofers"])
+
+ok("clearing one says it did something", b.clear_proxy("roofers") is True)
+ok("it is gone", b.proxy_for("roofers") is None)
+ok("clearing it twice is not an error", b.clear_proxy("roofers") is False)
+ok("the other is untouched", b.proxy_for("glaziers") is not None)
+ok("the summary of a domain with no proxy is None",
+   b.proxy_summary("roofers") is None)
+
+# A proxy must not disturb anything about the sending rules.
+ok("sending still works with a proxy set",
+   b.claim("glaziers", "someone@x.com", TUE).allowed)
+b.close()
+
 print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m\n")
 sys.exit(1 if FAIL else 0)
 

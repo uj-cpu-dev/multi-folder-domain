@@ -383,6 +383,28 @@ class Budget:
                   paused    integer not null default 0,
                   primary key (sender, local_day)
                 );
+
+                -- One SOCKS5 proxy per sending domain, typed into the
+                -- dashboard rather than deployed, so a proxy can be
+                -- swapped without a release. The password is kept in
+                -- plain text here: the file is mode 600 inside a
+                -- volume the app owns, and anything that can read it
+                -- can already read the mailbox password out of the
+                -- process environment, so encrypting it here would
+                -- only look like protection. It is never rendered
+                -- back to the page and never written to the log.
+                create table if not exists proxies (
+                  sender      text primary key,
+                  host        text not null,
+                  port        integer not null,
+                  username    text not null default '',
+                  secret      text not null default '',
+                  tested_ts   integer not null default 0,
+                  tested_ok   integer not null default 0,
+                  exit_ip     text not null default '',
+                  note        text not null default '',
+                  updated_ts  integer not null
+                );
 """
             )
 
@@ -1048,6 +1070,84 @@ class Budget:
         return {"subject": r[0], "html": r[1],
                 "list_id": None if r[2] is None else int(r[2]),
                 "armed_at": r[3], "day": day, "paused": bool(r[4])}
+
+    # ----------------------------------------------------- proxies
+
+    def set_proxy(self, sender: str, host: str, port: int,
+                  username: str = "", secret: str = "",
+                  now_ts: int = 0) -> None:
+        """Save the proxy for one sending domain.
+
+        Saving CLEARS the test result. A proxy that has been changed
+        has not been tested, and showing a green tick from the previous
+        one is how a domain ends up sending through something nobody
+        checked.
+        """
+        with self._lock, self._db:
+            self._db.execute(
+                "insert into proxies"
+                " (sender, host, port, username, secret, tested_ts,"
+                "  tested_ok, exit_ip, note, updated_ts)"
+                " values (?, ?, ?, ?, ?, 0, 0, '', '', ?)"
+                " on conflict(sender) do update set"
+                "  host = excluded.host, port = excluded.port,"
+                "  username = excluded.username, secret = excluded.secret,"
+                "  tested_ts = 0, tested_ok = 0, exit_ip = '', note = '',"
+                "  updated_ts = excluded.updated_ts",
+                (sender, host, int(port), username, secret, int(now_ts)))
+
+    def clear_proxy(self, sender: str) -> bool:
+        """Back to sending direct."""
+        with self._lock, self._db:
+            cur = self._db.execute("delete from proxies where sender = ?",
+                                   (sender,))
+        return cur.rowcount > 0
+
+    def proxy_for(self, sender: str) -> "dict | None":
+        """Everything about one domain's proxy, secret included.
+
+        Only the sending path and the test should ask for this. Use
+        proxy_summary for anything that reaches a page.
+        """
+        row = self._db.execute(
+            "select host, port, username, secret, tested_ts, tested_ok,"
+            "       exit_ip, note, updated_ts"
+            "  from proxies where sender = ?", (sender,)).fetchone()
+        if not row:
+            return None
+        return {"sender": sender, "host": row[0], "port": row[1],
+                "username": row[2], "secret": row[3],
+                "tested_ts": row[4], "tested_ok": bool(row[5]),
+                "exit_ip": row[6], "note": row[7], "updated_ts": row[8]}
+
+    def proxy_summary(self, sender: str) -> "dict | None":
+        """The same, with the password removed rather than masked.
+
+        Removed, not starred out: a template that is handed the real
+        value will sooner or later print it.
+        """
+        got = self.proxy_for(sender)
+        if got is None:
+            return None
+        got.pop("secret", None)
+        got["has_secret"] = bool(
+            self._db.execute("select length(secret) > 0 from proxies"
+                             " where sender = ?", (sender,)).fetchone()[0])
+        return got
+
+    def record_proxy_test(self, sender: str, ok: bool, exit_ip: str,
+                          note: str, now_ts: int) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "update proxies set tested_ts = ?, tested_ok = ?,"
+                "       exit_ip = ?, note = ? where sender = ?",
+                (int(now_ts), 1 if ok else 0, exit_ip or "",
+                 (note or "")[:400], sender))
+
+    def proxied_senders(self) -> list:
+        """Which domains have a proxy at all."""
+        return [r[0] for r in self._db.execute(
+            "select sender from proxies order by sender")]
 
     def set_paused(self, sender: str, now: datetime, paused: bool) -> bool:
         """Hold a run without throwing it away.

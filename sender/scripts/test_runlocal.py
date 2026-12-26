@@ -167,7 +167,8 @@ def main() -> int:
         ok("no unix-only tool is called",
            not re.search(r'"(lsof|netstat|ss)"', src))
         ok("the port is tested by binding a socket",
-           's.bind(("127.0.0.1", PORT))' in src)
+           's.bind(("127.0.0.1", port))' in src,
+           "a bind is the same answer on every platform; lsof is not")
         ok("standard library only — nothing to pip install",
            not re.search(r"^(import|from) (requests|boto3|yaml|click)",
                          src, re.M))

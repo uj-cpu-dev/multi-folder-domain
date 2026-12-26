@@ -170,6 +170,56 @@ def static_checks():
        "def clear_lockout" in src and '"unlock"' in src, "")
     ok("unlock only deletes failed attempts, nothing else",
        "delete from logins where ok = 0" in src, "")
+    ok("it asks the port over HTTP, not with lsof or netstat",
+       "def _probe" in src and "/health" in src, "")
+    ok("it never actually runs lsof, netstat or ss",
+       not re.search(r'subprocess\.run\(\[\s*"(lsof|netstat|ss)"', src)
+       and not re.search(r'"(lsof|netstat|ss)"\s*,', src),
+       "they are printed for the user to run, never called")
+    ok("a port you named is never silently swapped",
+       "PORT_NAMED" in src and "you asked for port" in src, "")
+    ok("read-only commands follow the port the app actually took",
+       "def adopt_recorded_port" in src
+       and 'if what in ("signin", "status", "logs", "verify", "stop")' in src,
+       "")
+    ok("starting on another port does not kill the first one",
+       "No stop_native() here" in src,
+       "claim_port already cleared the port being taken")
+    ok("a port you name is not overridden by the pid file",
+       "that is the copy you mean" in src, "")
+    ok("stop can find a copy by asking the port, not just the pid file",
+       "def stop_one" in src and "_probe(port)" in src, "")
+    ok("there is one command to stop every copy",
+       "def stop_all" in src and '"stopall"' in src, "")
+    ok("stop and the port claim kill the same way",
+       "def _terminate" in src and src.count("taskkill") == 2,
+       "two code paths that kill differently is one too many")
+
+    eg_path = os.path.join(HERE, "check_egress.py")
+    ok("there is a script that proves where mail goes out from",
+       os.path.isfile(eg_path), "")
+    eg = open(eg_path, encoding="utf-8").read() if os.path.isfile(eg_path) \
+        else ""
+    ok("it sends nothing — no login, no message",
+       "sendmail" not in eg and "send_message" not in eg
+       and "login(" not in eg,
+       "it must be safe to run against the live box")
+    ok("it reads the mail server from sender.json, never a default",
+       "no default" in eg.lower() and "smtp_target" in eg, "")
+    ok("it checks the same blocklists, from the sending box",
+       "zen.spamhaus.org" in eg, "")
+    ok("it warns that public resolvers make Spamhaus look clean",
+       "8.8.8.8" in eg, "silence reads exactly like clean")
+    ok("it says plainly the browser is not in the path",
+       "does NOT come from your browser" in eg, "")
+
+    app2 = open(os.path.join(SENDER, "app.py"), encoding="utf-8").read()
+    ok("a local copy reports its pid so the port can be identified",
+       'plain["pid"] = os.getpid()' in app2, "")
+    ok("but only when it is a local copy, never on the server",
+       re.search(r'if LOCAL:\s*\n(\s*#.*\n)*\s*plain\["pid"\]', app2)
+       is not None,
+       "the deployed box must keep answering {\"ok\": ...} and nothing else")
 
     # Ask git itself rather than string-matching the file: the pattern
     # that was there before, 'sender/.local-credentials', looked right
@@ -346,6 +396,157 @@ def main() -> int:
         ok("the second start is quick because the venv is already there",
            "already there" in out, "")
         run("stop")
+
+        print("\n\033[1mWHEN THE PORT IS TAKEN\033[0m")
+        # Case: our own copy is on it. It should be stopped and the
+        # same port taken back, not moved away from.
+        run()
+        held = json.load(open(PIDFILE, encoding="utf-8"))
+        out = run()
+        now = json.load(open(PIDFILE, encoding="utf-8"))
+        ok("a re-run stops the copy already there",
+           "stopping it to take the port back" in out, out[-400:])
+        ok("and keeps the same port", now["port"] == held["port"],
+           "%s -> %s" % (held["port"], now["port"]))
+        ok("it really is a new process", now["pid"] != held["pid"], "")
+        ok("and it still works afterwards", "All checks passed" in out, "")
+        run("stop")
+
+        # Case: a stranger is on it. The decision logic is tested
+        # directly rather than through the command line, so it never
+        # has to occupy port 3000 on a machine that may be using it.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("runlocal", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        taken = _free_port()
+        stranger = subprocess.Popen(
+            [sys.executable, "-c",
+             "import http.server as h, socketserver as s;"
+             "s.TCPServer.allow_reuse_address=True;"
+             "H=type('H',(h.BaseHTTPRequestHandler,),"
+             "{'do_GET':lambda x:(x.send_response(200),x.end_headers(),"
+             "x.wfile.write(b'{}')),'log_message':lambda *a: None});"
+             "s.TCPServer(('127.0.0.1',%d),H).serve_forever()" % taken],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(2)
+            state, pid = mod._port_state(taken)
+            ok("a stranger on the port is recognised as not ours",
+               state == "other" and pid is None, "%s %s" % (state, pid))
+            ok("an answering stranger is not mistaken for this app",
+               mod._probe(taken) is None,
+               "it replies 200 with JSON, just without a pid")
+
+            mod.PORT, mod.PORT_NAMED = taken, False
+            mod.claim_port()
+            ok("with no port named it moves past the stranger",
+               mod.PORT == taken + 1, "landed on %s" % mod.PORT)
+            ok("and the URL moves with it",
+               mod.BASE.endswith(":%d" % (taken + 1)), mod.BASE)
+
+            mod.PORT, mod.PORT_NAMED = taken, True
+            try:
+                mod.claim_port()
+                said = ""
+            except mod.Stop as exc:
+                said = str(exc)
+            ok("a port you named is refused, not swapped",
+               "you asked for port %d" % taken in said, said[:200])
+            ok("and it says what it found", "not this app" in said, "")
+            ok("and how to find out what is there",
+               "lsof" in said or "netstat" in said, "")
+            ok("and offers to choose one for you",
+               "let it choose a free one" in said, "")
+            ok("the stranger was left completely alone",
+               stranger.poll() is None, "it killed something of yours")
+
+            free_one = _free_port()
+            mod.PORT, mod.PORT_NAMED = free_one, True
+            mod.claim_port()
+            ok("a free port you named is used as asked",
+               mod.PORT == free_one, mod.PORT)
+        finally:
+            stranger.kill()
+            stranger.wait(timeout=10)
+        run("stop")
+
+        print("\n\033[1mSEVERAL COPIES AT ONCE\033[0m")
+        ports = [_free_port()]
+        while len(ports) < 3:
+            nxt = _free_port()
+            if nxt not in ports:
+                ports.append(nxt)
+        decoy = _free_port()
+        while decoy in ports:
+            decoy = _free_port()
+        stranger2 = subprocess.Popen(
+            [sys.executable, "-c",
+             "import http.server as h, socketserver as s;"
+             "s.TCPServer.allow_reuse_address=True;"
+             "H=type('H',(h.BaseHTTPRequestHandler,),"
+             "{'do_GET':lambda x:(x.send_response(200),x.end_headers(),"
+             "x.wfile.write(b'{}')),'log_message':lambda *a: None});"
+             "s.TCPServer(('127.0.0.1',%d),H).serve_forever()" % decoy],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(2)
+            for prt in ports:
+                subprocess.run([sys.executable, SCRIPT, "native"],
+                               env=dict(env, PORT=str(prt)), text=True,
+                               capture_output=True, timeout=900,
+                               stdin=subprocess.DEVNULL)
+            live = [prt for prt in ports if _reachable("127.0.0.1", prt)]
+            ok("three copies run side by side on three ports",
+               len(live) == 3, "only %s answered" % live)
+
+            # Each is its own process: separate copies, not threads of one.
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("rl2", SCRIPT)
+            m2 = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m2)
+            pids = {m2._probe(prt) for prt in ports}
+            ok("each one is a separate process", len(pids) == 3 and
+               None not in pids, pids)
+
+            out = subprocess.run(
+                [sys.executable, SCRIPT, "native", "stop"],
+                env=dict(env, PORT=str(ports[1])), text=True,
+                capture_output=True, timeout=180,
+                stdin=subprocess.DEVNULL)
+            out = out.stdout + out.stderr
+            ok("naming a port stops only that one",
+               "port %d" % ports[1] in out, out[-300:])
+            still = [prt for prt in ports if _reachable("127.0.0.1", prt)]
+            ok("the other two keep running",
+               ports[0] in still and ports[2] in still and
+               ports[1] not in still, still)
+
+            out = subprocess.run(
+                [sys.executable, SCRIPT, "native", "stopall"],
+                env=dict(env, PORT=str(ports[0])), text=True,
+                capture_output=True, timeout=300,
+                stdin=subprocess.DEVNULL)
+            out = out.stdout + out.stderr
+            ok("stopall stops the rest", "stopped" in out, out[-300:])
+            ok("and nothing of ours is left",
+               not [prt for prt in ports
+                    if _reachable("127.0.0.1", prt, timeout=1.0)], "")
+            ok("stopall never touches a stranger",
+               stranger2.poll() is None, "it killed something of yours")
+            ok("the stranger is still answering",
+               _reachable("127.0.0.1", decoy), "")
+            out = subprocess.run(
+                [sys.executable, SCRIPT, "native", "stopall"],
+                env=env, text=True, capture_output=True, timeout=300,
+                stdin=subprocess.DEVNULL)
+            ok("stopall on an empty machine is not an error",
+               "nothing of ours" in (out.stdout + out.stderr),
+               (out.stdout + out.stderr)[-200:])
+        finally:
+            stranger2.kill()
+            stranger2.wait(timeout=10)
 
         print("\n\033[1mLOCKING YOURSELF OUT, AND GETTING BACK IN\033[0m")
         import sqlite3

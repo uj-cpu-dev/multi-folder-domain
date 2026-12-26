@@ -92,6 +92,20 @@ def one_pass(ledger, post, sender: str, now: datetime,
         else:
             out.reason = result.reason
             out.detail = result.detail
+            if result.reason == mailer.PROXY_FAILED:
+                # The domain's proxy would not carry it. Pausing rather
+                # than just stopping this pass, because the next pass
+                # would try again in a minute and keep trying all day,
+                # and because the arm gate's whole promise is that a
+                # run stops the moment something looks wrong. Nothing
+                # is ever retried on the direct route: the address in
+                # the header is the entire point of the proxy.
+                try:
+                    ledger.set_paused(sender, now, True)
+                    out.reason = "paused: the proxy stopped working"
+                except Exception as exc:                   # noqa: BLE001
+                    out.detail = "%s (and pausing failed: %r)" % (
+                        out.detail, exc)
             break
     return out
 

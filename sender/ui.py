@@ -19,7 +19,7 @@ DNS gate, so what you see is what the box actually believes.
 from __future__ import annotations
 
 import html
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import composeui
@@ -330,6 +330,15 @@ td.dim{color:var(--soft)}
 .btn:hover{border-color:var(--soft)}
 .btn.pri{background:var(--grad);border-color:transparent;color:var(--on-grad)}
 .btn:disabled{opacity:.4;cursor:not-allowed}
+.proxyform{margin-top:10px}
+.proxyform label{display:block;font-size:11px;font-weight:600;
+  letter-spacing:.04em;text-transform:uppercase;color:var(--faint);
+  margin-bottom:5px}
+.proxyform input{width:100%;font:inherit;font-size:13px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+  background:var(--bg);color:var(--ink)}
+.prow{display:flex;gap:8px;margin-top:9px;flex-wrap:wrap}
 select,input[type=text],input[type=file]{background:var(--card-2);
   border:1px solid var(--line);border-radius:10px;color:var(--ink);font:inherit;
   font-size:12.5px;padding:7px 10px;max-width:100%}
@@ -924,6 +933,118 @@ def settings_view(ledger, ids: dict, gate, smtp: dict) -> str:
 
 # ── the document ─────────────────────────────────────────────────────
 
+def network_view(ledger, ids: dict, smtp: dict, now: datetime) -> str:
+    """One SOCKS5 proxy per sending domain, and proof it works.
+
+    The only thing a proxy changes about a message is the address the
+    submission server writes into its Received header. That one line is
+    worth caring about — Spamhaus's PBL lists home and dynamic
+    connections, and a PBL hit anywhere in the Received chain scores
+    +3.558 against a spam threshold of 5.0 — so a domain sending from a
+    residential line can lose two thirds of its margin before anyone
+    reads the message.
+
+    What this page deliberately does NOT do is make rotation easy. One
+    clean address per domain, left alone, is the win. A mailbox signing
+    in from a rotating set of countries is the signature of a stolen
+    password, and the likely result is a suspended mailbox.
+    """
+    if not ids:
+        return ('<div class=card><div class=ch><h2>Network</h2></div>'
+                '<div class=note>No sending domains are configured.</div>'
+                '</div>')
+
+    rows = []
+    for name in sorted(ids):
+        who = ids[name]
+        try:
+            saved = ledger.proxy_summary(name) if ledger else None
+        except Exception as exc:                           # noqa: BLE001
+            saved = None
+            print(f"proxy_summary({name}) failed: {exc!r}", flush=True)
+
+        if not saved:
+            state = ('<span class=flagline><span class=dotx '
+                     'style="background:var(--faint)"></span>'
+                     'sends direct &mdash; no proxy</span>')
+            detail = ('<div class=dsub>Mail from this domain leaves on this '
+                      'machine&rsquo;s own address.</div>')
+            value = ""
+        else:
+            value = f'{E(saved["host"])}:{saved["port"]}'
+            if saved.get("has_secret"):
+                value += f':{E(saved["username"])}:'
+            tested = saved.get("tested_ts") or 0
+            if not tested:
+                colour, word = "var(--warn)", "saved, not tested yet"
+            elif saved.get("tested_ok"):
+                colour, word = "var(--c-send)", "tested and working"
+            else:
+                colour, word = "var(--bad)", "tested and NOT working"
+            state = (f'<span class=flagline><span class=dotx '
+                     f'style="background:{colour}"></span>{E(word)}</span>')
+            bits = []
+            if saved.get("exit_ip"):
+                bits.append(f'exit address <b>{E(saved["exit_ip"])}</b>')
+            if saved.get("note"):
+                bits.append(E(saved["note"]))
+            if tested:
+                when = datetime.fromtimestamp(tested, timezone.utc)
+                bits.append("checked " + when.strftime("%d %b %H:%M UTC"))
+            detail = (f'<div class=dsub>{" &middot; ".join(bits)}</div>'
+                      if bits else "")
+
+        # The password is never sent back to the page, so the box shows
+        # host:port:user: and the password is typed again to change it.
+        # Fiddly on purpose: a page that is handed the real value will
+        # print it sooner or later.
+        rows.append(f"""
+<div class=card>
+  <div class=ch><h2>{E(who.domain)}</h2>{state}</div>
+  {detail}
+  <form method=post action="/proxy" class=proxyform>
+    <input type=hidden name=sender value="{E(name)}">
+    <label for="px-{E(name)}">SOCKS5 proxy</label>
+    <input id="px-{E(name)}" name=proxy spellcheck=false
+      autocomplete=off placeholder="host:port  or  host:port:user:password"
+      value="{value}">
+    <div class=prow>
+      <button class="btn ghost" type=submit name=do value=test>Test it</button>
+      <button class=btn type=submit name=do value=save>Save</button>
+      <button class="btn ghost" type=submit name=do value=clear
+        title="Go back to sending direct">Remove</button>
+    </div>
+  </form>
+</div>""")
+
+    where = f'{E(smtp.get("host", "?"))}:{smtp.get("port", "?")}'
+    head = f"""
+<div class=card>
+  <div class=ch><h2>Network</h2></div>
+  <div class=dsub>
+    A proxy changes one thing: the address
+    <b>{where}</b> writes into the Received header of every message
+    this domain sends. That matters if this machine is on a home or
+    dynamic line, because those are listed on Spamhaus&rsquo;s PBL and
+    a hit there scores +3.558 against a spam threshold of 5.0.
+    <br><br>
+    <b>Testing</b> opens the proxy, reads back the address the world
+    sees, checks that address against Spamhaus, SpamCop and Barracuda,
+    and then reaches {where} through it and reads the mail
+    server&rsquo;s greeting. Nothing is sent. Most proxy operators
+    block port 587, so this is the check that matters.
+    <br><br>
+    If a proxy stops working mid-run, that domain <b>pauses</b>. It is
+    never retried on the direct route &mdash; the address in the header
+    is the whole point.
+    <br><br>
+    Set one proxy per domain and leave it there. Rotating them is the
+    pattern a provider reads as a stolen password.
+  </div>
+</div>"""
+    return head + "".join(rows)
+
+
 def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
          gate, smtp: dict, now: datetime, msgs: dict | None = None,
          active: str = "dash", send_note: str = "", list_note: str = "",
@@ -955,6 +1076,9 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
             f'<section class="view" id=inbox>{inbox_view()}</section>'
             f'<section class="view{" on" if active=="activity" else ""}" id=activity>'
             f'{activity_view(ledger, scope)}</section>'
+            f'<section class="view{" on" if active=="network" else ""}"'
+            f' id=network>'
+            f'{network_view(ledger, ids, smtp, now)}</section>'
             f'<section class="view" id=settings>'
             f'{settings_view(ledger, ids, gate, smtp)}</section>')
         side = sidebar(ledger, ids, gate, now, active, scope)
@@ -999,7 +1123,8 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
         "<button" + (CUR if k == active else "")
         + " onclick=\"go('" + k + "')\">" + E(label) + "</button>"
         for k, label in [("dash", "Dashboard"), ("messages", "Compose"),
-                         ("lists", "Lists"), ("settings", "Settings")])
+                         ("lists", "Lists"), ("network", "Network"),
+                         ("settings", "Settings")])
 
     return f"""<!DOCTYPE html>
 <html lang=en><head><meta charset=utf-8>

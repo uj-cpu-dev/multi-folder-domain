@@ -53,6 +53,7 @@ UNKNOWN_SENDER = "unknown_sender"
 BAD_MESSAGE = "bad_message"
 SMTP_REFUSED = "smtp_refused"          # the provider said no, permanently
 SMTP_UNAVAILABLE = "smtp_unavailable"  # try again later
+PROXY_FAILED = "proxy_failed"          # the domain's proxy would not carry it
 SENT = "sent"
 
 DEFAULT_TIMEOUT = 30.0
@@ -64,6 +65,20 @@ class SendFailed(Exception):
     def __init__(self, message: str, permanent: bool = False):
         super().__init__(message)
         self.permanent = permanent
+
+
+class ProxyFailed(SendFailed):
+    """The domain's proxy would not carry the connection.
+
+    A class of its own, and NEVER retried on the direct route. The
+    whole purpose of the proxy is which address ends up in the
+    Received header; falling back to the machine's own address because
+    the proxy was briefly down would put the exact address the proxy
+    existed to avoid into real mail, and report it as sent.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message, permanent=True)
 
 
 @dataclass(frozen=True)
@@ -125,11 +140,58 @@ def build(identity, recipient: str, message: Message,
     return mail
 
 
-def live_connect(timeout: float = DEFAULT_TIMEOUT) -> Callable[[str, int], Any]:
-    """The real SMTP connection. Imported here so tests never need one."""
+class _ProxiedSMTP(smtplib.SMTP):
+    """smtplib, told to use a socket we opened.
+
+    _get_socket is the seam Python's own maintainers point at for this:
+    the request to add proxy support to smtplib was closed as
+    third-party, with the advice to override this method, which has
+    been stable since Python 2.6.
+    """
+
+    def __init__(self, via, *args, **kwargs):
+        self._via = via
+        super().__init__(*args, **kwargs)
+
+    def _get_socket(self, host, port, timeout):
+        if self.debuglevel > 0:
+            self._print_debug("connect via proxy:", host, port)
+        return self._via(host, port, timeout)
+
+
+def live_connect(timeout: float = DEFAULT_TIMEOUT,
+                 via=None) -> Callable[[str, int], Any]:
+    """The real SMTP connection. Imported here so tests never need one.
+
+    `via` is an opener with the shape (host, port, timeout) -> socket,
+    which is what proxy.open_through gives when bound to a Proxy. When
+    it is None the connection is made directly, exactly as before, so
+    a domain with no proxy is untouched by any of this.
+    """
     def connect(host: str, port: int):
-        return smtplib.SMTP(host, port, timeout=timeout)
+        if via is None:
+            return smtplib.SMTP(host, port, timeout=timeout)
+        return _ProxiedSMTP(via, host, port, timeout=timeout)
     return connect
+
+
+def proxied_connect(proxy, timeout: float = DEFAULT_TIMEOUT
+                    ) -> Callable[[str, int], Any]:
+    """An SMTP connection carried by one SOCKS5 proxy.
+
+    Imported lazily so that mailer.py keeps working — and its tests
+    keep running — in a checkout where proxy.py is not present.
+    """
+    import proxy as proxymod
+
+    def via(host, port, sock_timeout):
+        try:
+            return proxymod.open_through(proxy, host, port,
+                                         sock_timeout or timeout)
+        except proxymod.ProxyError as exc:
+            raise ProxyFailed(str(exc)) from None
+
+    return live_connect(timeout, via=via)
 
 
 def deliver(identity, host: str, port: int, mail: EmailMessage,
@@ -142,6 +204,11 @@ def deliver(identity, host: str, port: int, mail: EmailMessage,
     connect = connect or live_connect()
     try:
         server = connect(host, port)
+    except ProxyFailed:
+        # Straight through. Wrapping this as "could not reach the
+        # provider, try later" is what would cause a retry on the
+        # direct route.
+        raise
     except (OSError, smtplib.SMTPException) as exc:
         raise SendFailed(f"could not reach {host}:{port} — {exc}",
                          permanent=False) from exc
@@ -192,13 +259,26 @@ class Mailer:
     """One place where a message is authorised, built, sent and recorded."""
 
     def __init__(self, budget, identities: dict, gate, host: str, port: int,
-                 connect: Callable[[str, int], Any] | None = None):
+                 connect: Callable[[str, int], Any] | None = None,
+                 connect_for=None):
         self._budget = budget
         self._ids = identities
         self._gate = gate
         self._host = host
         self._port = port
         self._connect = connect
+        # A proxy belongs to a domain, not to the process, so the
+        # connection has to be chosen per sender rather than once at
+        # construction. Given (sender) -> connect-callable-or-None;
+        # None means send direct, which is what every domain without a
+        # proxy does, exactly as before.
+        self._connect_for = connect_for
+
+    def _connection_for(self, sender: str):
+        if self._connect_for is None:
+            return self._connect
+        chosen = self._connect_for(sender)
+        return chosen if chosen is not None else self._connect
 
     def send_one(self, sender: str, recipient: str, message: Message,
                  now: datetime, test_copy: bool = False,
@@ -233,7 +313,13 @@ class Mailer:
 
         try:
             message_id = deliver(who, self._host, self._port, mail,
-                                 self._connect)
+                                 self._connection_for(sender))
+        except ProxyFailed as exc:
+            # Before the general SendFailed branch, and with a reason of
+            # its own: the runner pauses the domain on this, where it
+            # would only stop the pass on an ordinary delivery failure.
+            self._budget.mark_failed(claim.id, "proxy: %s" % exc)
+            return Result(False, PROXY_FAILED, str(exc), claim_id=claim.id)
         except SendFailed as exc:
             self._budget.mark_failed(claim.id, str(exc))
             return Result(False,
