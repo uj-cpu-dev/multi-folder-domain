@@ -928,7 +928,8 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
          gate, smtp: dict, now: datetime, msgs: dict | None = None,
          active: str = "dash", send_note: str = "", list_note: str = "",
          results: str = "", compose: dict | None = None,
-         funnel_rows=None, scope: str = "") -> str:
+         funnel_rows=None, scope: str = "",
+         local: bool = False) -> str:
     msgs = msgs or {}
     compose = compose or {}
     scope = scope if scope in (ids or {}) else ""
@@ -965,14 +966,18 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
     # true, on the one page that can mail strangers — so it reads the
     # actual setting now.
     mode = (ledger.cfg.get("mode") if ledger else "") or "?"
+    # Two copies of this app that look identical are how someone arms a
+    # run on the wrong one. The local copy says so, first thing.
+    here = "On this machine, not the server. " if local else ""
     if mode == "test":
         ribbon_cls = "r-test"
-        ribbon = ("Test mode. Nothing can reach anyone except the "
-                  "addresses in testRecipients.")
+        ribbon = (here + "Test mode. Nothing can reach anyone except "
+                  "the addresses in testRecipients.")
     elif mode == "live":
         ribbon_cls = "r-live"
-        ribbon = ("LIVE. Armed runs go to real addresses on your lists. "
-                  "Test copies still go only to testRecipients.")
+        ribbon = (here + "LIVE. Armed runs go to real addresses on "
+                  "your lists. Test copies still go only to "
+                  "testRecipients.")
     else:
         ribbon_cls = "r-test"
         ribbon = "Sending rules are not loaded, so nothing will send."

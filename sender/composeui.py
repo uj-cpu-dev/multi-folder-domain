@@ -949,11 +949,14 @@ button[disabled]{opacity:.45;cursor:not-allowed}
 .msg{font-size:13px;padding:10px 12px;border-radius:9px;margin:0 0 17px;
  background:rgba(196,47,73,.10);color:#c42f49}
 .foot{margin:17px 0 0;font-size:11.5px;opacity:.5;line-height:1.5}
+.where{display:inline-block;margin:0 0 13px;padding:4px 10px;border-radius:99px;
+ background:rgba(13,139,163,.12);color:#0d8ba3;font-size:11px;font-weight:600;
+ letter-spacing:.02em}
 """
 
 
 def login_page(note: str = "", locked_seconds: int = 0,
-               configured: bool = True) -> str:
+               configured: bool = True, local: bool = False) -> str:
     """Deliberately says nothing useful to someone who is not UJ.
 
     No hint about whether the user name was the part that was wrong, no
@@ -970,6 +973,11 @@ def login_page(note: str = "", locked_seconds: int = 0,
         note = (f"Too many attempts. Try again in {mins} "
                 f"minute{'s' if mins != 1 else ''}.")
     msg = f'<div class=msg>{E(note)}</div>' if note else ""
+    # Before a password is typed, say which copy this is. Two sign-in
+    # pages that look identical is how the deployed password gets typed
+    # into a copy running on a laptop, or the other way round.
+    where = ('<div class=where>On this machine, not the server.</div>'
+             if local else "")
     off = " disabled" if (locked or not configured) else ""
     return (
         "<!DOCTYPE html><html lang=en><head><meta charset=utf-8>"
@@ -978,6 +986,7 @@ def login_page(note: str = "", locked_seconds: int = 0,
         f"<style>{LOGIN_CSS}</style></head><body>"
         "<form class=box method=post action=\"/login\">"
         "<div class=mark>SND</div>"
+        f"{where}"
         "<h1>Sign in</h1>"
         "<p class=sub>This page can send email. It asks every 24 hours.</p>"
         f"{msg}"

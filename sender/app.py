@@ -37,7 +37,20 @@ import senderconfig
 import ui
 
 BUCKET = os.environ.get("S3_BUCKET", "").strip()
+
+# Running away from the cloud: no S3, no Caddy, no domain, just the
+# container and a port. Opt-in by name, because the bucket check is a
+# real protection on the deployed box and must not be lost by accident
+# — an unset variable has to keep meaning "something is wrong", not
+# "never mind".
+LOCAL = os.environ.get("SENDER_LOCAL", "").strip().lower() in (
+    "1", "true", "yes", "on")
 PORT = int(os.environ.get("PORT", "3000"))
+# Every interface by default, which is what the server wants:
+# Caddy talks to it over the container network. A local run
+# sets this to 127.0.0.1 so the dashboard cannot be reached
+# from anywhere but the machine it is running on.
+BIND = os.environ.get("BIND", "0.0.0.0")
 MAX_UPLOAD = 10 * 1024 * 1024      # a 10MB CSV is about 200,000 rows
 SHOW_ROWS = 50
 
@@ -130,6 +143,14 @@ def s3():
 
 def check_bucket():
     """-> (ok, headline, detail). Every failure says what to do about it."""
+    if LOCAL:
+        # The bucket is only ever head_bucket'd — nothing in this app
+        # reads or writes it. So off the deployed box there is nothing
+        # to check and nothing missing.
+        return (True, "Running locally",
+                "No S3 and no domain. Sending rules, lists and the "
+                "ledger all work the same; only the opt-out bucket "
+                "check is skipped.")
     if not BUCKET:
         return (False, "No bucket configured",
                 'S3_BUCKET is empty. Add "s3BucketName" to sender/site.json '
@@ -472,6 +493,7 @@ class Handler(BaseHTTPRequestHandler):
                     list_id = "" if live["list_id"] is None \
                         else str(live["list_id"])
         page = ui.page(
+            local=LOCAL,
             title="Sender", ok=ok, headline=headline, detail=detail,
             ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
             msgs=_msgs, now=datetime.now(timezone.utc), active=tab,
@@ -491,8 +513,17 @@ class Handler(BaseHTTPRequestHandler):
     PUBLIC = frozenset({"/health", "/login"})
 
     def _secure(self) -> bool:
-        """Only mark the cookie Secure when the request arrived over
-        TLS, or a local http test can never log in."""
+        """Mark the cookie Secure everywhere except plain local HTTP.
+
+        Two ways to be local: Caddy says the request came in over http,
+        or there is no Caddy at all and the browser asked for localhost
+        directly. Without the second, a container run on a laptop sets
+        a Secure cookie over http:// and some browsers refuse to keep
+        it — you sign in, and land back on the sign-in page.
+        """
+        host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
+        if host in ("localhost", "127.0.0.1", "::1", "[::1]"):
+            return False
         proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
         return proto != "http"
 
@@ -522,7 +553,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(503 if why else 200,
                    composeui.login_page(
                        note, locked,
-                       configured=auth.Credentials.from_env() is not None))
+                       configured=auth.Credentials.from_env() is not None,
+                       local=LOCAL))
 
     def _do_login(self):
         ledger, why = budget()
@@ -625,6 +657,7 @@ class Handler(BaseHTTPRequestHandler):
         ledger, why = budget()
         if ledger is None:
             self._send(503, ui.page(
+                local=LOCAL,
                 title="Sender", ok=False,
                 headline="Sending rules will not load", detail=why,
                 ledger=None, ids={}, gate=None, smtp={}, msgs={},
@@ -633,6 +666,7 @@ class Handler(BaseHTTPRequestHandler):
         if ok and why:
             ok, headline, detail = False, "Sending rules will not load", why
         self._send(status, ui.page(
+            local=LOCAL,
             title="Sender", ok=ok, headline=headline, detail=detail,
             ledger=ledger, ids=_ids, gate=domain_gate(), smtp=_smtp,
             msgs=_msgs, now=datetime.now(timezone.utc), active=active,
@@ -879,8 +913,8 @@ def start_runner():
 
 
 if __name__ == "__main__":
-    print(f"sender listening on {PORT}, bucket={BUCKET or '(not set)'}",
-          flush=True)
+    print(f"sender listening on {BIND}:{PORT}, "
+          f"bucket={BUCKET or '(not set)'}", flush=True)
     start_runner()
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 

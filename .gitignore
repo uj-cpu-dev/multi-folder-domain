@@ -5,3 +5,9 @@ __pycache__/
 deploy.py.before-s3.20261206-201509
 .DS_Store
 deploy.py.bak-bucket
+# Everything a local run of sender/ leaves behind. Local only.
+# NOTE the .json: the old pattern was 'sender/.local-credentials'
+# and the file is '.local-credentials.json', so it matched nothing
+# and a plaintext password was one 'git add -A' from being
+# committed. The glob covers the venv, the data and the log too.
+sender/.local-*

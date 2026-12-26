@@ -1,0 +1,24 @@
+# The build context is everything in this folder, sent to the daemon.
+# The image only COPYs what it needs, but there is no reason to hand
+# over the rest — and one file here must never travel at all.
+
+# Everything a local run leaves here: the throwaway sign-in, the
+# virtual environment native mode builds, its data and its log.
+# None of it belongs in an image, and the sign-in must never
+# travel at all.
+.local-*
+
+# Tests, fixtures and the local-run script. The image never runs them.
+scripts/
+
+# Build noise.
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Anything a local run leaves behind.
+*.db
+*.db-wal
+*.db-shm
+mock-compose.html
