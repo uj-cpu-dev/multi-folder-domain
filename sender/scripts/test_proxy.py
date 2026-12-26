@@ -507,7 +507,7 @@ def main() -> int:
     try:
         clean = P.blocklist_status
         result = P.check_proxy(fine.proxy(), "mail.privateemail.com", 587,
-                              timeout=10,
+                              timeout=10, secure=False,
                               lookup=lambda n: (_ for _ in ()).throw(
                                   socket.gaierror(-2, "not known")))
         ok("the whole check passes on a working proxy", result["ok"],
@@ -562,16 +562,105 @@ def main() -> int:
     half.start()
     try:
         result = P.check_proxy(half.proxy(), "mail.privateemail.com", 587,
-                              timeout=10)
+                              timeout=10, secure=False)
         ok("a proxy with a clean address but no port 587 still FAILS",
            not result["ok"],
            "this is the common case and the one worth catching")
         ok("and the reason names the refusal",
            "forbid" in result["error"], result["error"])
-        ok("it is summarised as not usable",
-           "not usable" in P.summarise(result), P.summarise(result))
+        ok("it is summarised as web-yes mail-no, not as a flat failure",
+           "NOT mail" in P.summarise(result), P.summarise(result))
+        ok("and the exit address survives into the summary",
+           "198.51.100.77" in P.summarise(result), P.summarise(result))
     finally:
         half.shutdown()
+
+    print("\n\033[1mTHE ADDRESS CHECK CANNOT BE FORGED\033[0m")
+    import inspect
+    sig = inspect.signature(P.exit_ip)
+    ok("asking for the exit address is secure by default",
+       sig.parameters["secure"].default is True,
+       "a plain-HTTP 'what is my address' reply can be rewritten in "
+       "transit by a VPN client or a captive portal")
+    ok("and it goes to port 443 when secure",
+       "443 if secure else 80" in src, "")
+    ok("the certificate is checked against the host name",
+       "server_hostname=host" in src,
+       "without this the TLS proves nothing")
+    ok("a TLS failure is reported as interference, not as a dead proxy",
+       "not be trusted" in src and "interfering" in src, "")
+    ok("a second service is asked as a cross-check",
+       "WHOAMI_ALT" in src, "")
+    ok("and two services disagreeing is reported, not averaged",
+       "a second check said" in src, "")
+
+    print("\n\033[1mWEB AND MAIL ARE JUDGED SEPARATELY\033[0m")
+    said = P.summarise({"ok": False, "stage": "mail", "web_ok": True,
+                        "exit_ip": "198.51.100.77",
+                        "error": "closed the connection when asked to "
+                                 "reach mail.privateemail.com:587"})
+    ok("a proxy that carries web but not mail is described as exactly that",
+       "carries web traffic" in said and "NOT mail" in said, said)
+    ok("and the exit address is still reported",
+       "198.51.100.77" in said, said)
+    said = P.summarise({"ok": False, "stage": "web", "web_ok": False,
+                        "error": "could not reach the proxy"})
+    ok("a proxy that carries nothing is not usable",
+       said.startswith("not usable"), said)
+    said = P.summarise({"ok": True, "exit_ip": "198.51.100.77",
+                        "exit_ip_alt": "203.0.113.1", "lists": []})
+    ok("two services disagreeing raises a warning",
+       "WARNING" in said and "203.0.113.1" in said, said)
+
+    print("\n\033[1mA MAIL PORT HANGUP IS NAMED PROPERLY\033[0m")
+
+    class DropsOnMail(Socks5Server):
+        """Signs you in, then hangs up when it hears the port. This is
+        how a great many providers block mail, and it is what UJ's
+        proxy did."""
+
+        def serve(self, conn):
+            conn.settimeout(10)
+            head = self._read(conn, 2)
+            self._read(conn, head[1])
+            conn.sendall(bytes([P.VERSION, P.NO_AUTH]))
+            self._read(conn, 4)
+            length = self._read(conn, 1)[0]
+            self._read(conn, length)
+            self._read(conn, 2)
+            return                     # hang up, no reply at all
+
+    drops = DropsOnMail()
+    drops.start()
+    try:
+        try:
+            P.open_through(drops.proxy(), "mail.privateemail.com", 587)
+            said = ""
+        except P.ProxyError as exc:
+            said = str(exc)
+        ok("it is NOT called 'may not be a SOCKS5 proxy at all'",
+           "may not be a SOCKS5 proxy" not in said,
+           "it signed us in, so it plainly is one")
+        ok("it says the sign-in worked and the port did not",
+           "signed us in" in said, said)
+        ok("and names the port that was refused", "587" in said, said)
+        ok("and explains that providers block mail ports",
+           "mail port" in said and "block" in said, said)
+    finally:
+        drops.shutdown()
+
+    hangs_first = Socks5Server(cut_after="greeting")
+    hangs_first.start()
+    try:
+        try:
+            P.open_through(hangs_first.proxy(), "example.com", 587)
+            said = ""
+        except P.ProxyError as exc:
+            said = str(exc)
+        ok("a hangup on the FIRST reply still says it may not be SOCKS5",
+           "may not be a SOCKS5 proxy" in said, said)
+    finally:
+        hangs_first.shutdown()
 
     print("\n\033[1m%d passed, %d failed\033[0m" % (PASS, FAIL))
     return 1 if FAIL else 0

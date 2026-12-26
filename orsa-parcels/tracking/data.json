@@ -87,7 +87,7 @@
     "label": "Tracking number",
     "state": "out_for_delivery",
     "status": "Out for delivery",
-    "statusNote": "On the van with Daniel. He has 9 stops before yours.",
+    "statusNote": "",
     "etaLabel": "Expected today",
     "eta": "14:00 – 16:00",
     "currentStep": 3

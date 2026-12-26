@@ -31,6 +31,7 @@ module returns.
 from __future__ import annotations
 
 import socket
+import ssl
 import struct
 
 # RFC 1928
@@ -147,17 +148,25 @@ def parse(line: str) -> Proxy:
 
 # --------------------------------------------------- the handshake
 
-def _recv_exactly(sock, count):
+def _recv_exactly(sock, count, stage="its reply"):
     """SOCKS replies are fixed-length. A short read is a broken proxy,
-    not something to paper over with a partial parse."""
+    not something to paper over with a partial parse.
+
+    `stage` matters more than it looks. A proxy that hangs up on the
+    very first reply probably is not a SOCKS5 proxy. One that hangs up
+    only when asked for a mail port is a perfectly good SOCKS5 proxy
+    whose operator blocks mail — which is a completely different
+    problem with a completely different answer, and telling someone
+    their working proxy "may not be a SOCKS5 proxy at all" sends them
+    off to debug the wrong thing.
+    """
     chunks = []
     have = 0
     while have < count:
         piece = sock.recv(count - have)
         if not piece:
             raise ProxyError(
-                "the proxy closed the connection in the middle of its "
-                "reply. It may not be a SOCKS5 proxy at all.")
+                "the proxy closed the connection during %s." % stage)
         chunks.append(piece)
         have += len(piece)
     return b"".join(chunks)
@@ -184,7 +193,13 @@ def open_through(proxy: Proxy, host: str, port: int,
         methods = [USER_PASS, NO_AUTH] if proxy.user else [NO_AUTH]
         sock.sendall(bytes([VERSION, len(methods)] + methods))
 
-        reply = _recv_exactly(sock, 2)
+        try:
+            reply = _recv_exactly(sock, 2, "the opening handshake")
+        except ProxyError:
+            raise ProxyError(
+                "the proxy closed the connection on the very first reply. "
+                "It may not be a SOCKS5 proxy at all, or it may be "
+                "refusing this machine's address.") from None
         if reply[0] != VERSION:
             raise ProxyError(
                 "that is not a SOCKS5 proxy — it answered with version %d. "
@@ -205,7 +220,7 @@ def open_through(proxy: Proxy, host: str, port: int,
             secret = proxy.password.encode()
             sock.sendall(bytes([0x01, len(user)]) + user
                          + bytes([len(secret)]) + secret)
-            auth = _recv_exactly(sock, 2)
+            auth = _recv_exactly(sock, 2, "the sign-in step")
             if auth[1] != 0x00:
                 raise ProxyError(
                     "the proxy rejected that user name and password.")
@@ -220,7 +235,25 @@ def open_through(proxy: Proxy, host: str, port: int,
         sock.sendall(bytes([VERSION, CONNECT, 0x00, ADDR_NAME, len(name)])
                      + name + struct.pack("!H", port))
 
-        head = _recv_exactly(sock, 4)
+        try:
+            head = _recv_exactly(
+                sock, 4, "its answer about reaching %s:%d" % (host, port))
+        except ProxyError:
+            # The handshake worked and the sign-in worked; it hung up
+            # only once it heard which port we wanted. That is how a
+            # great many proxy providers block mail — they drop the
+            # connection rather than returning a refusal code.
+            extra = ""
+            if port in (25, 465, 587, 2525):
+                extra = (" Port %d is a mail port, and most proxy "
+                         "providers block those. The proxy itself is "
+                         "working: it will carry web traffic and not "
+                         "mail, so it cannot be used for sending."
+                         % port)
+            raise ProxyError(
+                "the proxy signed us in and then closed the connection "
+                "when asked to reach %s:%d.%s" % (host, port, extra)
+            ) from None
         if head[1] != 0x00:
             raise ProxyError(
                 "the proxy would not connect to %s:%d — %s."
@@ -228,12 +261,12 @@ def open_through(proxy: Proxy, host: str, port: int,
                    REPLIES.get(head[1], "it replied with code %d" % head[1])))
         kind = head[3]
         if kind == ADDR_IPV4:
-            _recv_exactly(sock, 4 + 2)
+            _recv_exactly(sock, 4 + 2, "its reply address")
         elif kind == ADDR_IPV6:
-            _recv_exactly(sock, 16 + 2)
+            _recv_exactly(sock, 16 + 2, "its reply address")
         elif kind == ADDR_NAME:
-            length = _recv_exactly(sock, 1)[0]
-            _recv_exactly(sock, length + 2)
+            length = _recv_exactly(sock, 1, "its reply address")[0]
+            _recv_exactly(sock, length + 2, "its reply address")
         else:
             raise ProxyError(
                 "the proxy answered with an address type we do not "
@@ -341,22 +374,35 @@ def blocklist_status(ip: str, lookup=None) -> list:
 # ----------------------------------------------- is this proxy any good
 
 WHOAMI_HOST = "api.ipify.org"
+# A second opinion. One service answering oddly should not look like an
+# answer, and two services disagreeing is itself worth reporting.
+WHOAMI_ALT = "ifconfig.me"
 
 
 def exit_ip(proxy: Proxy, timeout: float = DEFAULT_TIMEOUT,
-            opener=None) -> str:
+            opener=None, host: str = WHOAMI_HOST, secure: bool = True) -> str:
     """The address the world sees when this proxy is used.
 
-    A plain HTTP GET through the tunnel rather than https, because the
-    answer is a public fact about our own address and the alternative
-    is carrying a TLS handshake through a socket this module has only
-    just opened. Nothing private is sent.
+    Over TLS, not plain HTTP. This matters more than it first appears:
+    the whole value of the answer is that it is trustworthy, and a
+    plain-HTTP "what is my address" reply can be rewritten by anything
+    in the path — a VPN client, a captive portal, an intercepting proxy
+    on port 80. With TLS, the certificate is checked against the host
+    name, so a forged answer cannot get through. `secure=False` exists
+    only so the tests can use a plain stand-in server.
+
+    Nothing private is sent: the request carries no credentials and the
+    answer is a public fact about our own address.
     """
     opener = opener or open_through
-    sock = opener(proxy, WHOAMI_HOST, 80, timeout)
+    sock = opener(proxy, host, 443 if secure else 80, timeout)
     try:
-        sock.sendall(b"GET / HTTP/1.1\r\nHost: " + WHOAMI_HOST.encode()
+        if secure:
+            context = ssl.create_default_context()
+            sock = context.wrap_socket(sock, server_hostname=host)
+        sock.sendall(b"GET / HTTP/1.1\r\nHost: " + host.encode()
                      + b"\r\nUser-Agent: sender-proxy-check\r\n"
+                     + b"Accept: text/plain\r\n"
                      + b"Connection: close\r\n\r\n")
         # Read a COMPLETE reply rather than waiting for the far end to
         # hang up. Connection: close was asked for, but a server that
@@ -380,14 +426,17 @@ def exit_ip(proxy: Proxy, timeout: float = DEFAULT_TIMEOUT,
                             need = None
                         break
                 else:
-                    # No length given. The answer is one short line, so
-                    # a complete line of body is the whole of it.
                     if body.strip():
                         break
             if need is not None:
                 _, _, body = data.partition(b"\r\n\r\n")
                 if len(body) >= need:
                     break
+    except ssl.SSLError as exc:
+        raise ProxyError(
+            "the proxy connected, but the secure connection to %s could "
+            "not be trusted — %s. Something in the path is interfering "
+            "with it." % (host, exc)) from None
     except (OSError, socket.timeout) as exc:
         raise ProxyError("the proxy connected but the check did not "
                          "finish — %s" % exc) from None
@@ -398,16 +447,17 @@ def exit_ip(proxy: Proxy, timeout: float = DEFAULT_TIMEOUT,
             pass
 
     text = data.decode("utf-8", "replace")
+    status = text.split("\r\n", 1)[0]
     body = text.split("\r\n\r\n", 1)[-1].strip()
-    # Chunked replies put a length on the first line.
     for line in reversed(body.splitlines()):
         candidate = line.strip()
         if candidate.count(".") == 3 and all(
                 part.isdigit() and len(part) <= 3
                 for part in candidate.split(".")):
             return candidate
-    raise ProxyError("the proxy worked, but the address service answered "
-                     "with something unexpected: %r" % body[:120])
+    raise ProxyError("the proxy worked, but %s answered with something "
+                     "unexpected (%s): %r"
+                     % (host, status[:40], body[:120]))
 
 
 def smtp_reachable(proxy: Proxy, host: str, port: int,
@@ -454,30 +504,55 @@ def smtp_reachable(proxy: Proxy, host: str, port: int,
 
 def check_proxy(proxy: Proxy, smtp_host: str, smtp_port: int,
                 timeout: float = DEFAULT_TIMEOUT, opener=None,
-                lookup=None) -> dict:
+                lookup=None, secure: bool = True) -> dict:
     """Everything worth knowing before trusting a proxy with mail.
 
+    The two questions are kept apart on purpose, because the common
+    real-world answer is "yes to one, no to the other": a proxy that
+    carries web traffic perfectly and refuses port 587, which is what
+    most commercial providers do. Reporting that as one undifferentiated
+    failure sends you off checking credentials that were never wrong.
+
     A WORD ON ROTATION. It is tempting to put a different proxy behind
-    each domain and move them about. Resist moving them. The mailbox
-    is authenticated at the far end, and one mailbox signing in from a
+    each domain and move them about. Resist moving them. The mailbox is
+    authenticated at the far end, and one mailbox signing in from a
     rotating set of countries is the signature of a stolen password —
     the likely outcome is a suspended mailbox, not better placement.
     One clean address per domain, left alone, is the whole of the win.
     """
     result = {"proxy": proxy.label, "ok": False, "exit_ip": "",
-              "greeting": "", "lists": [], "error": "",
+              "exit_ip_alt": "", "web_ok": False, "mail_ok": False,
+              "greeting": "", "lists": [], "error": "", "stage": "",
               "smtp": "%s:%d" % (smtp_host, smtp_port)}
+
+    # 1. Does it carry traffic at all, and out of which address?
     try:
-        result["exit_ip"] = exit_ip(proxy, timeout, opener)
+        result["exit_ip"] = exit_ip(proxy, timeout, opener,
+                                    secure=secure)
+        result["web_ok"] = True
     except ProxyError as exc:
+        result["stage"] = "web"
         result["error"] = str(exc)
         return result
+
+    # A second service, so one odd answer cannot pass for the truth.
+    try:
+        result["exit_ip_alt"] = exit_ip(proxy, timeout, opener,
+                                        host=WHOAMI_ALT, secure=secure)
+    except ProxyError:
+        pass                      # not fatal; the first answer stands
+
+    # 2. The one that actually decides it: can mail go through?
     try:
         result["greeting"] = smtp_reachable(proxy, smtp_host, smtp_port,
                                             timeout, opener)
+        result["mail_ok"] = True
     except ProxyError as exc:
+        result["stage"] = "mail"
         result["error"] = str(exc)
+        result["lists"] = blocklist_status(result["exit_ip"], lookup)
         return result
+
     result["lists"] = blocklist_status(result["exit_ip"], lookup)
     result["ok"] = True
     return result
@@ -485,17 +560,28 @@ def check_proxy(proxy: Proxy, smtp_host: str, smtp_port: int,
 
 def summarise(result: dict) -> str:
     """One line for the activity log and the top of the tab."""
-    if not result.get("ok"):
-        return "not usable: %s" % (result.get("error") or "unknown")
-    listed = [e["list"] for e in result.get("lists", [])
-              if e["state"] == LISTED]
-    unknown = [e["list"] for e in result.get("lists", [])
-               if e["state"] == NO_ANSWER]
-    bits = ["exit %s" % result["exit_ip"], "mail server reachable"]
-    if listed:
-        bits.append("LISTED on " + ", ".join(listed))
-    elif unknown:
-        bits.append("clean, but " + ", ".join(unknown) + " would not answer")
-    else:
-        bits.append("clean on every list")
-    return "; ".join(bits)
+    if result.get("ok"):
+        bits = ["exit %s" % result["exit_ip"], "mail server reachable"]
+        listed = [e["list"] for e in result.get("lists", [])
+                  if e["state"] == LISTED]
+        unknown = [e["list"] for e in result.get("lists", [])
+                   if e["state"] == NO_ANSWER]
+        if listed:
+            bits.append("LISTED on " + ", ".join(listed))
+        elif unknown:
+            bits.append("clean, but " + ", ".join(unknown)
+                        + " would not answer")
+        else:
+            bits.append("clean on every list")
+        if (result.get("exit_ip_alt")
+                and result["exit_ip_alt"] != result["exit_ip"]):
+            bits.append("WARNING: a second check said %s instead"
+                        % result["exit_ip_alt"])
+        return "; ".join(bits)
+
+    if result.get("stage") == "mail" and result.get("web_ok"):
+        # The common case, and worth saying in full: the proxy is fine,
+        # its operator will not carry mail.
+        return ("carries web traffic (exit %s) but NOT mail: %s"
+                % (result.get("exit_ip") or "?", result.get("error") or ""))
+    return "not usable: %s" % (result.get("error") or "unknown")
