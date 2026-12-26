@@ -247,6 +247,17 @@
   "events": [
     {
       "_comment": "An event can take \"tone\": \"warn\" or \"bad\" — used below for the failed attempt.",
+      "time": "Sat 19:10",
+      "place": "Roissy-Charles de Gaulle, France",
+      "text": "Held at customs — duty and tax payment required before clearance",
+      "tone": "warn"
+    },
+    {
+      "time": "Sat 16:45",
+      "place": "Roissy-Charles de Gaulle, France",
+      "text": "Arrived at international transit hub"
+    },
+    {
       "time": "Wed 15:18",
       "place": "DXB Cargo Village, Dubai",
       "text": "Loaded on van, en route to airport"
