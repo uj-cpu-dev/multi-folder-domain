@@ -85,11 +85,11 @@
   "parcel": {
     "reference": "ORS 4821 9930 7744",
     "label": "Tracking number",
-    "state": "needs_you",
-    "status": "Needs you",
+    "state": "on_hold",
+    "status": "On Hold",
     "statusNote": "",
     "etaLabel": "Expected today",
-    "eta": "28/12/2026",
+    "eta": "29/12/2026",
     "currentStep": 3
   },
 
@@ -247,7 +247,7 @@
   "events": [
     {
       "_comment": "An event can take \"tone\": \"warn\" or \"bad\" — used below for the failed attempt.",
-      "time": "Sat 19:10",
+      "time": "Sun 11:39",
       "place": "Roissy-Charles de Gaulle, France",
       "text": "Held at customs — duty and tax payment required before clearance",
       "tone": "warn"
