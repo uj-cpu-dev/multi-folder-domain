@@ -85,11 +85,11 @@
   "parcel": {
     "reference": "ORS 4821 9930 7744",
     "label": "Tracking number",
-    "state": "on_hold",
-    "status": "On Hold",
+    "state": "needs_you",
+    "status": "Needs you",
     "statusNote": "",
-    "etaLabel": "Expected today",
-    "eta": "29/12/2026",
+    "etaLabel": "Expected",
+    "eta": "VAT Payment made",
     "currentStep": 3
   },
 
