@@ -423,6 +423,16 @@ class Budget:
             if "list_id" not in cols:
                 self._db.execute(
                     "alter table send_log add column list_id integer")
+            if "reason" not in cols:
+                # Why a send failed, not just that it did. Without this
+                # every failure looks alike, and a proxy outage or a
+                # provider having a bad minute counts towards the
+                # bounce rate exactly like a dead address — which
+                # points at the list when the list was never the
+                # problem. Old rows get '', which counts as nothing.
+                self._db.execute(
+                    "alter table send_log"
+                    " add column reason text not null default ''")
             acols = {r[1] for r in self._db.execute("pragma table_info(armed)")}
             if acols and "paused" not in acols:
                 self._db.execute(
@@ -713,12 +723,23 @@ class Budget:
                 (message_id or None, claim_id),
             )
 
-    def mark_failed(self, claim_id: int, error: str) -> None:
+    def mark_failed(self, claim_id: int, error: str,
+                    reason: str = "") -> None:
+        """Record a failure, and what kind it was.
+
+        `reason` is one of mailer's codes. It matters because only one
+        of them — the provider permanently refusing an address — says
+        anything about the list. A proxy that died and a message that
+        would not build are our problems, not the recipient's, and
+        counting them as bounces would send someone off cleaning a
+        list that was fine.
+        """
         with self._lock, self._db:
             self._db.execute(
-                "update send_log set status = 'failed', error = ?"
+                "update send_log set status = 'failed', error = ?,"
+                "       reason = ?"
                 " where id = ? and status = 'sending'",
-                (str(error)[:500], claim_id),
+                (str(error)[:500], str(reason or "")[:40], claim_id),
             )
 
     # ── reading ──────────────────────────────────────────────────────
@@ -1072,6 +1093,112 @@ class Budget:
                 "armed_at": r[3], "day": day, "paused": bool(r[4])}
 
     # ----------------------------------------------------- proxies
+
+    # ------------------------------------------------- bounces
+
+    def record_bounces(self, addresses, now_ts: int = 0) -> dict:
+        """Mark addresses you saw bounce in the mailbox.
+
+        Nothing reads the inbox — that is deliberate, and UJ handles
+        replies himself. But a bounce rate nobody can see is a domain
+        burning quietly, so this is the one hand-operated way in: paste
+        what bounced, and from then on those addresses are suppressed
+        AND countable.
+
+        Suppression is global, as it already was: an address that is
+        dead is dead whichever domain wrote to it. The RATE is worked
+        out per domain, because reputation is.
+        """
+        wanted = []
+        for raw in addresses or ():
+            one = (raw or "").strip().lower()
+            if one and "@" in one:
+                wanted.append(one)
+        if not wanted:
+            return {"added": 0, "already": 0, "seen": 0}
+
+        stamp = datetime.fromtimestamp(int(now_ts) or 0, timezone.utc) \
+            .isoformat() if now_ts else datetime.now(timezone.utc).isoformat()
+        added = already = 0
+        with self._lock, self._db:
+            for address in wanted:
+                cur = self._db.execute(
+                    "insert or ignore into suppressed (address, added_at,"
+                    " reason) values (?, ?, 'bounce')", (address, stamp))
+                if cur.rowcount:
+                    added += 1
+                else:
+                    already += 1
+        return {"added": added, "already": already, "seen": len(wanted)}
+
+    def bounce_rate(self, sender: str, now: datetime,
+                    days: int = 30) -> dict:
+        """How many of this domain's recent sends are known to have failed.
+
+        Two sources, both already in the ledger and neither needing an
+        inbox reader:
+
+          refused   the provider said no while we were still connected.
+                    Already recorded as a failed send.
+          bounced   an address this domain wrote to that has since been
+                    marked as a bounce by hand.
+
+        'known' is the honest word. Without reading the mailbox this is
+        a floor, not a total — so the page says so rather than dressing
+        a floor up as a rate.
+        """
+        since = int(now.timestamp()) - max(1, int(days)) * 86400
+        sent = int(self._db.execute(
+            "select count(*) from send_log"
+            " where sender = ? and kind = 'run' and status = 'sent'"
+            "   and created_ts > ?", (sender, since)).fetchone()[0] or 0)
+        # ONLY a permanent refusal by the provider. Not a proxy that
+        # died, not a temporary 4xx, not a message that would not
+        # build — none of those are the recipient's fault and none of
+        # them mean the list is dirty.
+        refused = int(self._db.execute(
+            "select count(*) from send_log"
+            " where sender = ? and kind = 'run' and status = 'failed'"
+            "   and reason = 'smtp_refused' and created_ts > ?",
+            (sender, since)).fetchone()[0] or 0)
+        # Counted and shown apart, so a run of these reads as "something
+        # of ours is broken" rather than "the list is bad".
+        our_fault = int(self._db.execute(
+            "select count(*) from send_log"
+            " where sender = ? and kind = 'run' and status = 'failed'"
+            "   and reason <> 'smtp_refused' and created_ts > ?",
+            (sender, since)).fetchone()[0] or 0)
+        bounced = int(self._db.execute(
+            "select count(distinct s.recipient) from send_log s"
+            "  join suppressed u on u.address = s.recipient"
+            " where s.sender = ? and s.kind = 'run' and s.status = 'sent'"
+            "   and s.created_ts > ? and u.reason = 'bounce'",
+            (sender, since)).fetchone()[0] or 0)
+
+        attempted = sent + refused
+        bad = refused + bounced
+        pct = (100.0 * bad / attempted) if attempted else 0.0
+        return {"sender": sender, "days": int(days), "sent": sent,
+                "refused": refused, "bounced": bounced,
+                "our_fault": our_fault,
+                "attempted": attempted, "bad": bad, "pct": round(pct, 1),
+                "band": self.bounce_band(pct, attempted)}
+
+    @staticmethod
+    def bounce_band(pct: float, attempted: int) -> str:
+        """ok / watch / stop, and 'quiet' when there is not enough to judge.
+
+        Thirty sends is not a rate, it is an anecdote: one bounce in
+        twenty reads as 5% and means nothing. Saying 'quiet' is more
+        honest than colouring a card red over one dead address.
+        """
+        if attempted < 30:
+            return "quiet"
+        if pct >= 5.0:
+            return "stop"
+        if pct >= 2.0:
+            return "watch"
+        return "ok"
 
     def set_proxy(self, sender: str, host: str, port: int,
                   username: str = "", secret: str = "",

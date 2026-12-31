@@ -308,7 +308,8 @@ class Mailer:
         try:
             mail = build(who, recipient, message, now)
         except ValueError as exc:
-            self._budget.mark_failed(claim.id, f"not sent: {exc}")
+            self._budget.mark_failed(claim.id, f"not sent: {exc}",
+                                     BAD_MESSAGE)
             return Result(False, BAD_MESSAGE, str(exc), claim_id=claim.id)
 
         try:
@@ -318,18 +319,19 @@ class Mailer:
             # Before the general SendFailed branch, and with a reason of
             # its own: the runner pauses the domain on this, where it
             # would only stop the pass on an ordinary delivery failure.
-            self._budget.mark_failed(claim.id, "proxy: %s" % exc)
+            self._budget.mark_failed(claim.id, "proxy: %s" % exc,
+                                     PROXY_FAILED)
             return Result(False, PROXY_FAILED, str(exc), claim_id=claim.id)
         except SendFailed as exc:
-            self._budget.mark_failed(claim.id, str(exc))
-            return Result(False,
-                          SMTP_REFUSED if exc.permanent else SMTP_UNAVAILABLE,
-                          str(exc), claim_id=claim.id)
+            why = SMTP_REFUSED if exc.permanent else SMTP_UNAVAILABLE
+            self._budget.mark_failed(claim.id, str(exc), why)
+            return Result(False, why, str(exc), claim_id=claim.id)
         except Exception as exc:                           # noqa: BLE001
             # Anything unforeseen still resolves the row. A claim left in
             # 'sending' would hold a slot against the day's allowance for
             # ever, and the partial unique index would block a retry.
-            self._budget.mark_failed(claim.id, f"{type(exc).__name__}: {exc}")
+            self._budget.mark_failed(claim.id, f"{type(exc).__name__}: {exc}",
+                                     SMTP_UNAVAILABLE)
             return Result(False, SMTP_UNAVAILABLE,
                           f"{type(exc).__name__}: {exc}", claim_id=claim.id)
 

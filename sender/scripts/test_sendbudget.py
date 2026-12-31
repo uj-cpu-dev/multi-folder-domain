@@ -619,6 +619,118 @@ ok("sending still works with a proxy set",
    b.claim("glaziers", "someone@x.com", TUE).allowed)
 b.close()
 
+print("\n\033[1mKNOWING THE BOUNCE RATE WITHOUT READING THE INBOX\033[0m")
+b, _ = budget(globalDailyCap=500, senders={
+    "roofers": {"dailyCap": 400, "hourlyLimit": 200},
+    "glaziers": {"dailyCap": 100, "hourlyLimit": 50}})
+
+ok("with nothing sent there is no rate to report",
+   b.bounce_rate("roofers", TUE)["attempted"] == 0)
+ok("and it is called quiet, not 0% or 100%",
+   b.bounce_rate("roofers", TUE)["band"] == "quiet",
+   "a rate from no sends is a lie either way")
+
+for i in range(40):
+    b.mark_sent(b.claim("roofers", f"r{i}@x.com", TUE).id)
+r = b.bounce_rate("roofers", TUE)
+ok("40 clean sends read as 0%", r["sent"] == 40 and r["pct"] == 0.0, str(r))
+ok("and the band is ok", r["band"] == "ok")
+
+got = b.record_bounces(["R3@X.com", " r7@x.com ", "r9@x.com"])
+ok("pasted addresses are taken, however they are typed",
+   got["added"] == 3, str(got))
+ok("pasting the same ones again changes nothing",
+   b.record_bounces(["r3@x.com"])["added"] == 0)
+ok("rubbish in the paste is ignored, not stored",
+   b.record_bounces(["", "not-an-address", "   "])["added"] == 0)
+
+r = b.bounce_rate("roofers", TUE)
+ok("the three now count against that domain", r["bounced"] == 3, str(r))
+ok("and the rate is worked out from them", r["pct"] == 7.5, str(r))
+ok("7.5% is in the stop band", r["band"] == "stop", str(r))
+
+ok("they are suppressed too, so nothing writes to them again",
+   b.is_suppressed("r3@x.com") and b.is_suppressed("r7@x.com"))
+ok("and the queue will not offer them",
+   b.claim("roofers", "r3@x.com", TUE).allowed is False)
+
+print("\n  -- a bounce belongs to the domain that sent to it --")
+for i in range(40):
+    b.mark_sent(b.claim("glaziers", f"g{i}@x.com", TUE).id)
+g = b.bounce_rate("glaziers", TUE)
+ok("the other domain is untouched by them",
+   g["bounced"] == 0 and g["pct"] == 0.0, str(g))
+ok("while the first still shows its own",
+   b.bounce_rate("roofers", TUE)["bounced"] == 3)
+
+print("\n  -- the bands --")
+for pct, attempted, want in ((0.0, 100, "ok"), (1.9, 100, "ok"),
+                             (2.0, 100, "watch"), (4.9, 100, "watch"),
+                             (5.0, 100, "stop"), (40.0, 100, "stop"),
+                             (50.0, 29, "quiet"), (0.0, 29, "quiet")):
+    ok("%.1f%% of %d -> %s" % (pct, attempted, want),
+       b.bounce_band(pct, attempted) == want)
+ok("under thirty sends is never coloured, however bad it looks",
+   b.bounce_band(100.0, 10) == "quiet",
+   "one dead address in ten is an anecdote, not a rate")
+b.close()
+
+print("\n\033[1mNOT EVERY FAILURE IS A BOUNCE\033[0m")
+b, _ = budget(globalDailyCap=500, senders={
+    "roofers": {"dailyCap": 400, "hourlyLimit": 200}})
+for i in range(60):
+    b.mark_sent(b.claim("roofers", f"ok{i}@x.com", TUE).id)
+
+# The provider permanently refusing an address IS a bounce.
+for i in range(3):
+    b.mark_failed(b.claim("roofers", f"dead{i}@x.com", TUE).id,
+                  "550 no such user", "smtp_refused")
+r = b.bounce_rate("roofers", TUE)
+ok("a permanent refusal counts", r["refused"] == 3, str(r))
+ok("and moves the rate", r["pct"] > 0)
+
+# None of these are.
+b.mark_failed(b.claim("roofers", "p1@x.com", TUE).id,
+              "proxy: the proxy closed the connection", "proxy_failed")
+b.mark_failed(b.claim("roofers", "p2@x.com", TUE).id,
+              "proxy: could not reach the proxy", "proxy_failed")
+b.mark_failed(b.claim("roofers", "t1@x.com", TUE).id,
+              "451 try again later", "smtp_unavailable")
+b.mark_failed(b.claim("roofers", "m1@x.com", TUE).id,
+              "not sent: no subject", "bad_message")
+
+after = b.bounce_rate("roofers", TUE)
+ok("a dead proxy is NOT counted as a bounce",
+   after["refused"] == 3, str(after))
+ok("nor a temporary 451", after["refused"] == 3)
+ok("nor a message that would not build", after["refused"] == 3)
+ok("the rate did not move at all for any of them",
+   after["pct"] == r["pct"],
+   "%s then %s — a proxy outage must not read as a dirty list"
+   % (r["pct"], after["pct"]))
+ok("but they are counted separately, not hidden",
+   after["our_fault"] == 4, str(after))
+
+# The one that would have mattered: four proxy failures in a row used
+# to count as four bounces, which is enough to push a domain a whole
+# band worse and send someone off cleaning a list that was fine.
+ok("a proxy outage does not change the band at all",
+   after["band"] == r["band"],
+   "%s then %s" % (r["band"], after["band"]))
+ok("and the attempted count still only counts real attempts",
+   after["attempted"] == r["attempted"], str(after))
+
+print("\n  -- an old ledger with no reason recorded --")
+for i in range(2):
+    cid = b.claim("roofers", f"old{i}@x.com", TUE).id
+    b.mark_failed(cid, "who knows")          # reason defaults to ''
+old = b.bounce_rate("roofers", TUE)
+ok("failures with no reason are not assumed to be bounces",
+   old["refused"] == 3, str(old))
+ok("they land in the our-fault column instead",
+   old["our_fault"] == 6, str(old))
+b.close()
+
 print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m\n")
 sys.exit(1 if FAIL else 0)
 

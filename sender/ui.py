@@ -338,7 +338,7 @@ td.dim{color:var(--soft)}
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
   padding:9px 11px;border:1px solid var(--line);border-radius:9px;
   background:var(--bg);color:var(--ink)}
-.prow{display:flex;gap:8px;margin-top:9px;flex-wrap:wrap}
+.prow{display:flex;gap:8px;margin-top:9px;flex-wrap:wrap}\n.proxyform textarea{width:100%;font:inherit;font-size:13px;\n  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;\n  padding:9px 11px;border:1px solid var(--line);border-radius:9px;\n  background:var(--bg);color:var(--ink);resize:vertical}
 select,input[type=text],input[type=file]{background:var(--card-2);
   border:1px solid var(--line);border-radius:10px;color:var(--ink);font:inherit;
   font-size:12.5px;padding:7px 10px;max-width:100%}
@@ -933,6 +933,92 @@ def settings_view(ledger, ids: dict, gate, smtp: dict) -> str:
 
 # ── the document ─────────────────────────────────────────────────────
 
+BOUNCE_WORDS = {
+    "quiet": ("not enough sent to judge yet",
+              "Under thirty sends is an anecdote, not a rate."),
+    "ok":    ("healthy", "Under 2% is where you want to be."),
+    "watch": ("worth watching",
+              "Over 2%. Clean the list before it climbs."),
+    "stop":  ("STOP AND CLEAN THE LIST",
+              "Over 5%. This is the level that burns a sending domain."),
+}
+BOUNCE_COLOUR = {"quiet": "var(--faint)", "ok": "var(--c-send)",
+                 "watch": "var(--warn)", "stop": "var(--bad)"}
+
+
+def bounce_card(ledger, ids: dict, now: datetime, note: str = "",
+                note_kind: str = "ok") -> str:
+    """What is known to have bounced, per domain, and a box to add more.
+
+    Nothing reads the mailbox — that is settled and deliberate. So this
+    figure is a FLOOR, not a total: it knows what the provider refused
+    while we were connected, plus whatever has been pasted in below.
+    The card says so in those words, because a floor presented as a
+    rate is worse than no number at all.
+    """
+    if not ids:
+        return ""
+    msg = f'<div class="note {note_kind}">{E(note)}</div>' if note else ""
+    rows = ""
+    for name in sorted(ids):
+        who = ids[name]
+        try:
+            r = ledger.bounce_rate(name, now)
+        except Exception as exc:                           # noqa: BLE001
+            print(f"bounce_rate({name}) failed: {exc!r}", flush=True)
+            continue
+        word, why = BOUNCE_WORDS[r["band"]]
+        colour = BOUNCE_COLOUR[r["band"]]
+        figure = ("&mdash;" if r["band"] == "quiet"
+                  else f'{r["pct"]}%')
+        rows += (
+            f'<div class=domrow>'
+            f'<span class=dmeta><b>{E(who.domain)}</b>'
+            f'<em>{r["bad"]} of {r["attempted"]} in the last '
+            f'{r["days"]} days &middot; {r["refused"]} refused, '
+            f'{r["bounced"]} pasted in'
+            + (f' &middot; <b>{r["our_fault"]} failed for our own '
+               f'reasons</b> (not counted)' if r.get("our_fault") else '')
+            + f'</em></span>'
+            f'<span class=dnm style="color:{colour};font-weight:700">'
+            f'{figure}</span>'
+            f'<span class=dsub style="color:{colour}">{E(word)}</span>'
+            f'</div>'
+            f'<div class=hint style="margin:-4px 0 12px">{E(why)}</div>')
+
+    return f"""
+<div class=card>
+  <div class=ch><h2>Bounce rate</h2></div>
+  {msg}
+  <div class=hint style="margin:0 0 12px">
+    Nothing here reads your mailbox &mdash; you handle replies yourself.
+    So this is a <b>floor, not a total</b>: it counts what the provider
+    refused mid-connection, plus whatever you paste in below. The real
+    figure can only be higher.
+    <br><br>
+    A send that failed because <b>our</b> proxy died, or the provider
+    was briefly busy, or the message would not build, is
+    <b>not</b> counted here. Those are our problems, not the
+    recipient&rsquo;s, and counting them would point at the list when
+    the list was fine. They are shown separately instead.
+  </div>
+  {rows}
+  <form method=post action="/bounces" class=proxyform>
+    <label for=bouncebox>Addresses that bounced (one per line, or
+      commas)</label>
+    <textarea id=bouncebox name=addresses rows=4 spellcheck=false
+      placeholder="someone@example.com&#10;another@example.com"></textarea>
+    <div class=prow>
+      <button class=btn type=submit>Record these as bounced</button>
+    </div>
+  </form>
+  <div class=hint style="margin-top:9px">
+    They are suppressed at once, so nothing writes to them again, and
+    they start counting towards the figure above.
+  </div>
+</div>"""
+
+
 def network_view(ledger, ids: dict, smtp: dict, now: datetime) -> str:
     """One SOCKS5 proxy per sending domain, and proof it works.
 
@@ -1050,6 +1136,7 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
          active: str = "dash", send_note: str = "", list_note: str = "",
          results: str = "", compose: dict | None = None,
          funnel_rows=None, scope: str = "",
+         bounce_note: str = "", note_kind: str = "ok",
          local: bool = False) -> str:
     msgs = msgs or {}
     compose = compose or {}
@@ -1065,7 +1152,9 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
             alert = (f'<div class="note bad"><b>{E(headline)}</b> {E(detail)}</div>')
         views = (
             f'<section class="view{" on" if active=="dash" else ""}" id=dash>'
-            f'{alert}{dashboard(ledger, ids, gate, now)}</section>'
+            f'{alert}{dashboard(ledger, ids, gate, now)}'
+            f'{bounce_card(ledger, ids, now, bounce_note, note_kind)}'
+            f'</section>'
             f'<section class="view{" on" if active=="lists" else ""}" id=lists>'
             f'{composeui.lists_view(ledger, funnel_rows, list_note, now)}'
             f'</section>'

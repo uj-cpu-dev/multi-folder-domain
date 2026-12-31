@@ -686,6 +686,11 @@ class Handler(BaseHTTPRequestHandler):
             msgs=_msgs, now=datetime.now(timezone.utc), active=active,
             list_note=list_note, funnel_rows=funnel_rows,
             scope=self._scope() if scope is None else scope,
+            # The same note, shown on the bounce card when that is the
+            # tab we are returning to. Otherwise the confirmation for a
+            # paste lands on Compose, where nobody is looking.
+            bounce_note=note if active == "dash" else "",
+            note_kind=note_kind,
             compose={"sender": sender or (sorted(_ids)[0] if _ids else ""),
                      "subject": subject, "body": body,
                      "list_id": list_id, "note": note,
@@ -711,6 +716,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._pause()
         if path == "/disarm":
             return self._disarm()
+        if path == "/bounces":
+            return self._bounces()
         if path == "/proxy":
             return self._proxy()
         if path == "/list-delete":
@@ -843,6 +850,41 @@ class Handler(BaseHTTPRequestHandler):
         print(f"disarmed {sender}", flush=True)
         self._render(note="Cancelled. Nothing further will go out today "
                           "until something is armed again.")
+
+    # ----------------------------------------------------------- bounces
+
+    def _bounces(self):
+        """Record addresses you saw bounce. Suppresses and counts them.
+
+        The one hand-operated way bounce information gets in, now that
+        reading the mailbox is settled as something UJ does himself.
+        """
+        ledger, _ = budget()
+        if ledger is None:
+            return self._render(active="dash")
+        raw = self._form().get("addresses", "")
+        parts = [bit for chunk in raw.replace(",", "\n").splitlines()
+                 for bit in [chunk.strip()] if bit]
+        if not parts:
+            return self._render(active="dash", note_kind="bad",
+                                note="Nothing was pasted in, so nothing "
+                                     "was recorded.")
+        got = ledger.record_bounces(parts, int(time.time()))
+        print("bounces recorded: %s" % got, flush=True)
+        if not got["added"] and not got["already"]:
+            return self._render(
+                active="dash", note_kind="bad",
+                note="None of those %d line(s) look like email addresses, "
+                     "so nothing was recorded." % len(parts))
+        bits = []
+        if got["added"]:
+            bits.append("%d suppressed and counted" % got["added"])
+        if got["already"]:
+            bits.append("%d were already on the list" % got["already"])
+        skipped = len(parts) - got["seen"]
+        if skipped > 0:
+            bits.append("%d ignored as not addresses" % skipped)
+        return self._render(active="dash", note=" &middot; ".join(bits) + ".")
 
     # ----------------------------------------------------------- network
 

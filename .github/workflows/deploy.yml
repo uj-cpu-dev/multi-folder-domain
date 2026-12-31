@@ -98,6 +98,32 @@ jobs:
         # exit code. Failing here would stop healthy sites deploying because of
         # one half-written folder.
 
+      # ---------------------------------------------------------------------
+      # The sending rules, read the way the container reads them, BEFORE
+      # anything is uploaded.
+      #
+      # A bad sender.json does not announce itself. The app starts, serves
+      # pages, and answers 503 on "/" because the rules will not parse. The
+      # healthcheck wgets "/", never goes healthy, and the release is rolled
+      # back — correctly, but all you see at the end is "deploy containers
+      # failed on the instance (Failed)", which never mentions sender.json.
+      #
+      # One empty "message" cost a whole deploy once. This turns that into a
+      # red tick in ten seconds with the real reason on it. Standard library
+      # only, so there is nothing to install.
+      # ---------------------------------------------------------------------
+      - name: Check the sending rules before uploading anything
+        if: ${{ inputs.folder_logs == '' && (inputs.action == 'deploy' || inputs.action == 'plan' || inputs.action == '') }}
+        run: |
+          if [ ! -f sender/sender.json ]; then
+            echo "no sender/sender.json, nothing to check"
+            exit 0
+          fi
+          if ! python sender/scripts/check_config.py; then
+            echo "::error file=sender/sender.json::The sending rules will not load. The container would answer 503 and the deploy would roll back. The reason is printed above."
+            exit 1
+          fi
+
       - name: Container logs
         if: ${{ inputs.folder_logs != '' }}
         run: python deploy.py --logs "${{ inputs.folder_logs }}"
@@ -340,6 +366,28 @@ jobs:
             echo ""
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------------------------------------------------------------------
+      # When a deploy fails, fetch what the containers actually said. The
+      # SSM output tells you the step failed; the container log tells you
+      # why. show_logs already existed and simply was not called here, so
+      # every failure meant a second manual run to find out anything.
+      # ---------------------------------------------------------------------
+      - name: What the containers said (only when something failed)
+        if: ${{ failure() && inputs.folder_logs == '' }}
+        continue-on-error: true
+        run: |
+          set -u
+          for f in */Dockerfile; do
+            [ -e "$f" ] || continue
+            folder=$(dirname "$f")
+            echo ""
+            echo "=== $folder ============================================="
+            python deploy.py --logs "$folder" 2>&1 | tail -60 || true
+          done
+          echo ""
+          echo "=== caddy ==============================================="
+          python deploy.py --logs caddy 2>&1 | tail -40 || true
 
       - name: Summary
         if: always()
