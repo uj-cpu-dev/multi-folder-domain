@@ -107,25 +107,47 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 BASE = f"http://127.0.0.1:{PORT}"
 
 
-COOKIE = {"v": ""}
+COOKIE = {"v": ""}          # the session cookie, kept for the old checks
+JAR = {}                   # every cookie, by name, the way a browser does
+
+
+def _remember(set_cookie: str) -> None:
+    """Keep each cookie the server sets, instead of only the last one."""
+    if not set_cookie:
+        return
+    # One header per cookie here, which is what this app sends.
+    pair = set_cookie.split(";")[0]
+    if "=" not in pair:
+        return
+    name, _, value = pair.partition("=")
+    JAR[name.strip()] = value
+    if name.strip() == "sender_session":
+        COOKIE["v"] = pair
+
+
+def _header() -> str:
+    return "; ".join("%s=%s" % kv for kv in JAR.items())
 
 
 def get(path="/", cookie=True):
     req = urllib.request.Request(BASE + path)
-    if cookie and COOKIE["v"]:
-        req.add_header("Cookie", COOKIE["v"])
+    if cookie and JAR:
+        req.add_header("Cookie", _header())
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
+            _remember(r.headers.get("Set-Cookie", ""))
             return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
+        if e.headers:
+            _remember(e.headers.get("Set-Cookie", ""))
         return e.code, e.read().decode("utf-8", "replace")
 
 
 def post(path, fields, cookie=True, follow=True):
     data = urllib.parse.urlencode(fields).encode()
     req = urllib.request.Request(BASE + path, data=data, method="POST")
-    if cookie and COOKIE["v"]:
-        req.add_header("Cookie", COOKIE["v"])
+    if cookie and JAR:
+        req.add_header("Cookie", _header())
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *a, **k):
@@ -137,12 +159,12 @@ def post(path, fields, cookie=True, follow=True):
         with opener.open(req, timeout=10) as r:
             set_cookie = r.headers.get("Set-Cookie", "")
             if set_cookie:
-                COOKIE["v"] = set_cookie.split(";")[0]
+                _remember(set_cookie)
             return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         set_cookie = e.headers.get("Set-Cookie", "") if e.headers else ""
         if set_cookie:
-            COOKIE["v"] = set_cookie.split(";")[0]
+            _remember(set_cookie)
         return e.code, e.read().decode("utf-8", "replace")
 
 
@@ -186,6 +208,16 @@ ok("now the dashboard is served", "Compose" in page, page[:90])
 
 ledger = app.budget()[0]
 SENDER_NAME = sorted(app._ids)[0]
+
+# Pick a domain, the way a person does by clicking one. With more than
+# one sending domain and none picked, Compose deliberately shows
+# "Which domain?" rather than guessing — so a suite that never picks
+# one tests the chooser instead of the editor. This suite used to pass
+# only because there happened to be a single domain configured.
+get(f"/?tab=messages&domain={SENDER_NAME}")
+ok("a domain can be picked, and is remembered",
+   JAR.get("sender_domain") == SENDER_NAME,
+   "jar: %s" % sorted(JAR))
 TO = sorted(ledger.cfg["testRecipients"])[0]
 SUBJ = "Quick question about work in {{town}}"
 BODY = "<p>Hello there, we cover {{town}}.</p>"
@@ -447,7 +479,9 @@ ok("the ribbon is styled for the mode it is in",
    ("r-live" if live else "r-test") in page, "")
 
 print("\n\033[1mTHE DOMAIN YOU ARE IN IS REAL, NOT A LABEL\033[0m")
-status, page = get("/?tab=activity")
+# An empty domain= is how the URL says "no domain". Without it the
+# cookie from the pick above would still be in force.
+status, page = get("/?tab=activity&domain=")
 ok("with no domain picked the chip says so",
    "all <b>" in page or "all 1</b>" in page.replace("<b>", ""), "")
 status, page = get(f"/?tab=messages&domain={SENDER_NAME}")
@@ -459,7 +493,24 @@ ok("and the server sets a cookie so it survives a tab click",
 # The sidebar rows are links now, not buttons that only relabel things.
 ok("the domain rows are links", 'class=domrow href="/?tab=' in page,
    "they used to be buttons that changed a label and nothing else")
-ok("the chip offers a way back out", 'href="/?tab=messages"' in page, "")
+ok("the chip offers a way back out",
+   'href="/?tab=messages&domain="' in page,
+   "a link with no domain= falls back to the cookie, so the way out "
+   "of a domain led straight back into it")
+# And prove the way out actually works, rather than merely existing.
+_, out = get("/?tab=messages&domain=")
+# With no domain in view and more than one to choose from, Compose
+# shows the chooser. Its presence is the proof the scope really went,
+# rather than a guess from chip markup.
+ok("and following it really does leave the domain",
+   ("Which domain?" in out) if len(app._ids) > 1 else ("all <b>" in out),
+   "the chip or the chooser says we are still inside a domain")
+ok("and the cookie was cleared too, so a reload stays out",
+   JAR.get("sender_domain", "") == "",
+   "jar says sender_domain=%r" % JAR.get("sender_domain"))
+_, back = get(f"/?tab=messages&domain={SENDER_NAME}")
+ok("and a domain can be picked again afterwards",
+   "in <b>" in back, "")
 ok("the sidebar says how many of the ten are used",
    "of 10 used" in page, "")
 

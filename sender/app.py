@@ -472,8 +472,13 @@ class Handler(BaseHTTPRequestHandler):
             # same rollback — a container that cannot say how many messages
             # a day it is allowed has no business being the live one.
             ok, headline, detail = False, "Sending rules will not load", why
+        # keep_blank_values, because an EMPTY value is how the URL says
+        # "no domain". Without it parse_qs drops `domain=` entirely,
+        # _scope sees no domain in the URL, falls back to the cookie,
+        # and the way out of a domain leads straight back into it.
         query = urllib.parse.parse_qs(
-            self.path.split("?", 1)[1] if "?" in self.path else "")
+            self.path.split("?", 1)[1] if "?" in self.path else "",
+            keep_blank_values=True)
         tab = (query.get("tab") or ["dash"])[0]
         if tab not in {"dash", "messages", "lists", "inbox", "activity",
                        "network", "settings"}:

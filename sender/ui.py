@@ -1109,7 +1109,7 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
     # Which domain you are in, on every tab, with a way out of it.
     if scope and scope in ids:
         who = ids[scope]
-        chip = (f'<a class=inscope href="/?tab={E(active)}" '
+        chip = (f'<a class=inscope href="/?tab={E(active)}&domain=" '
                 f'title="Show all domains again">'
                 f'<span class=dotx style="background:var(--c-send)"></span>'
                 f'in <b>{E(who.domain)}</b>'
