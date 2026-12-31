@@ -662,6 +662,55 @@ def main() -> int:
     finally:
         hangs_first.shutdown()
 
+    print("\n\033[1mIS THE EXIT ADDRESS A HOME LINE?\033[0m")
+    for name, expect in (
+            ("cpe-67-241-33-144.res.spectrum.com", True),
+            ("host-1-2-3-4.dynamic.example.net", True),
+            ("adsl-pool-5-6-7-8.isp.co.uk", True),
+            ("static.123.45.67.89.clients.your-server.de", True),
+            ("mail.privateemail.com", False),
+            ("ec2-1-2-3-4.compute-1.amazonaws.com", False),
+            ("", False)):
+        ok("%r -> %s" % (name or "(no name)",
+                         "home line" if expect else "not a home line"),
+           P.looks_residential(name) is expect, name)
+
+    ok("a reverse lookup that fails is not fatal",
+       P.reverse_name("203.0.113.9",
+                      lookup=lambda ip: (_ for _ in ()).throw(
+                          socket.herror("no name"))) == "", "")
+    ok("and one that works is returned",
+       P.reverse_name("203.0.113.9",
+                      lookup=lambda ip: ("host.example.com", [], [ip]))
+       == "host.example.com", "")
+
+    print("\n\033[1mTHE SUMMARY SAYS WHAT THE LISTS FOUND, EITHER WAY\033[0m")
+    said = P.summarise({
+        "ok": False, "stage": "mail", "web_ok": True,
+        "exit_ip": "67.241.33.144",
+        "exit_name": "cpe-67-241-33-144.res.spectrum.com",
+        "exit_homeish": True,
+        "lists": [{"list": "Spamhaus", "state": P.LISTED, "why": "PBL"}],
+        "error": "closed the connection when asked to reach :587"})
+    ok("a mail-blocked proxy still reports the blocklist verdict",
+       "LISTED on Spamhaus" in said, said)
+    ok("and warns the exit reads like a home line",
+       "HOME line" in said, said)
+    ok("and still says mail does not go through it",
+       "NOT mail" in said, said)
+
+    said = P.summarise({
+        "ok": False, "stage": "mail", "web_ok": True,
+        "exit_ip": "198.51.100.5", "exit_name": "", "exit_homeish": False,
+        "lists": [{"list": "Spamhaus", "state": P.CLEAN, "why": ""},
+                  {"list": "SpamCop", "state": P.CLEAN, "why": ""},
+                  {"list": "Barracuda", "state": P.CLEAN, "why": ""}],
+        "error": "blocked"})
+    ok("a clean exit on a mail-blocked proxy says so too",
+       "clean on every list" in said, said)
+    ok("which tells you it is worth asking the provider about 465",
+       "NOT mail" in said and "clean" in said, said)
+
     print("\n\033[1m%d passed, %d failed\033[0m" % (PASS, FAIL))
     return 1 if FAIL else 0
 

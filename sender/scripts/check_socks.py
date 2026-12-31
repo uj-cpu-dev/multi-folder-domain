@@ -82,6 +82,18 @@ def main(argv) -> int:
     except P.ProxyError as exc:
         print("  %-18s could not ask (%s)" % (P.WHOAMI_ALT, exc))
 
+    name = P.reverse_name(first)
+    if name:
+        print("  %-18s %s" % ("reverse name", name))
+        if P.looks_residential(name):
+            print("\n  THAT READS LIKE A HOME LINE. Those are exactly what\n"
+                  "  Spamhaus's PBL lists, so sending through this exit\n"
+                  "  could be WORSE than sending direct, even if the\n"
+                  "  provider allowed the port.")
+    else:
+        print("  %-18s (no reverse name, which is normal for a datacentre)"
+              % "reverse name")
+
     if second and second != first:
         print("\n  THEY DISAGREE. Something in the path is rewriting the\n"
               "  answer, or the proxy is rotating between exits. Neither\n"

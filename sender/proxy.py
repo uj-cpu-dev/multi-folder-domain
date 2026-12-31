@@ -379,6 +379,33 @@ WHOAMI_HOST = "api.ipify.org"
 WHOAMI_ALT = "ifconfig.me"
 
 
+def reverse_name(ip: str, lookup=None) -> str:
+    """What the exit address calls itself.
+
+    The most useful single clue about whether an address is a home
+    line. Consumer ISPs name them plainly — res.spectrum.com,
+    dynamic-ip, dsl, cable, broadband, pool — and those are exactly the
+    addresses Spamhaus's PBL exists to list. A datacentre address is
+    usually either unnamed or named after the host.
+    """
+    lookup = lookup or socket.gethostbyaddr
+    if not ip:
+        return ""
+    try:
+        return lookup(ip)[0]
+    except Exception:                                          # noqa: BLE001
+        return ""
+
+
+HOMEISH = ("res.", "dynamic", "dyn.", "dhcp", "dsl", "cable", "broadband",
+           "pool", "client", "customer", "pppoe", "cpe")
+
+
+def looks_residential(name: str) -> bool:
+    low = (name or "").lower()
+    return any(bit in low for bit in HOMEISH)
+
+
 def exit_ip(proxy: Proxy, timeout: float = DEFAULT_TIMEOUT,
             opener=None, host: str = WHOAMI_HOST, secure: bool = True) -> str:
     """The address the world sees when this proxy is used.
@@ -521,7 +548,8 @@ def check_proxy(proxy: Proxy, smtp_host: str, smtp_port: int,
     One clean address per domain, left alone, is the whole of the win.
     """
     result = {"proxy": proxy.label, "ok": False, "exit_ip": "",
-              "exit_ip_alt": "", "web_ok": False, "mail_ok": False,
+              "exit_ip_alt": "", "exit_name": "", "exit_homeish": False,
+              "web_ok": False, "mail_ok": False,
               "greeting": "", "lists": [], "error": "", "stage": "",
               "smtp": "%s:%d" % (smtp_host, smtp_port)}
 
@@ -530,6 +558,8 @@ def check_proxy(proxy: Proxy, smtp_host: str, smtp_port: int,
         result["exit_ip"] = exit_ip(proxy, timeout, opener,
                                     secure=secure)
         result["web_ok"] = True
+        result["exit_name"] = reverse_name(result["exit_ip"])
+        result["exit_homeish"] = looks_residential(result["exit_name"])
     except ProxyError as exc:
         result["stage"] = "web"
         result["error"] = str(exc)
@@ -558,21 +588,36 @@ def check_proxy(proxy: Proxy, smtp_host: str, smtp_port: int,
     return result
 
 
+def _list_words(result):
+    """What the lists said, in words, or "" if nothing was asked."""
+    rows = result.get("lists") or []
+    if not rows:
+        return ""
+    listed = [e["list"] for e in rows if e["state"] == LISTED]
+    unknown = [e["list"] for e in rows if e["state"] == NO_ANSWER]
+    if listed:
+        return "LISTED on " + ", ".join(listed)
+    if unknown:
+        return "clean, but " + ", ".join(unknown) + " would not answer"
+    return "clean on every list"
+
+
 def summarise(result: dict) -> str:
     """One line for the activity log and the top of the tab."""
+    exit_bits = []
+    if result.get("exit_name"):
+        exit_bits.append("named %s" % result["exit_name"])
+    if result.get("exit_homeish"):
+        exit_bits.append("which reads like a HOME line, the very thing "
+                         "the PBL lists")
+
     if result.get("ok"):
-        bits = ["exit %s" % result["exit_ip"], "mail server reachable"]
-        listed = [e["list"] for e in result.get("lists", [])
-                  if e["state"] == LISTED]
-        unknown = [e["list"] for e in result.get("lists", [])
-                   if e["state"] == NO_ANSWER]
-        if listed:
-            bits.append("LISTED on " + ", ".join(listed))
-        elif unknown:
-            bits.append("clean, but " + ", ".join(unknown)
-                        + " would not answer")
-        else:
-            bits.append("clean on every list")
+        bits = ["exit %s" % result["exit_ip"]]
+        bits.extend(exit_bits)
+        bits.append("mail server reachable")
+        words = _list_words(result)
+        if words:
+            bits.append(words)
         if (result.get("exit_ip_alt")
                 and result["exit_ip_alt"] != result["exit_ip"]):
             bits.append("WARNING: a second check said %s instead"
@@ -580,8 +625,17 @@ def summarise(result: dict) -> str:
         return "; ".join(bits)
 
     if result.get("stage") == "mail" and result.get("web_ok"):
-        # The common case, and worth saying in full: the proxy is fine,
-        # its operator will not carry mail.
-        return ("carries web traffic (exit %s) but NOT mail: %s"
-                % (result.get("exit_ip") or "?", result.get("error") or ""))
+        # The common case. Say what the lists made of the exit address
+        # too: if that address is listed, or looks like a home line,
+        # then this proxy was never going to help even if its operator
+        # had allowed port 587 — which saves hunting for another one.
+        bits = ["carries web traffic (exit %s" % (result.get("exit_ip")
+                                                  or "?")]
+        bits[0] += ", %s" % ", ".join(exit_bits) if exit_bits else ""
+        bits[0] += ") but NOT mail"
+        words = _list_words(result)
+        if words:
+            bits.append("that exit address is %s" % words)
+        bits.append(result.get("error") or "")
+        return "; ".join(b for b in bits if b)
     return "not usable: %s" % (result.get("error") or "unknown")

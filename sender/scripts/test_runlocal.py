@@ -65,6 +65,27 @@ case "$1" in
 esac
 """
 
+def _forget(path):
+    """Remove a file we own, and never let that be what fails.
+
+    A folder can be read-only, synced by something holding a lock, or
+    on a mount that refuses deletion outright. The suite blew up on
+    exactly that once — a traceback instead of a result — so it is the
+    same tolerant delete run_local.py uses.
+    """
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+        return True
+    except OSError:
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+        except OSError:
+            pass
+        return False
+
+
 def _free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -116,7 +137,7 @@ def main() -> int:
     saved = None
     if os.path.exists(creds):
         saved = open(creds, encoding="utf-8").read()
-        os.remove(creds)
+        _forget(creds)
 
     env = dict(os.environ, PATH=fake_dir + os.pathsep + os.environ["PATH"],
                PORT=str(_free_port()))
@@ -206,7 +227,7 @@ def main() -> int:
         run("stop")
 
         print("\n\033[1mWHAT IT HANDS THE CONTAINER\033[0m")
-        os.path.exists(creds) and os.remove(creds)
+        _forget(creds)
         nasty = "pw with spaces * and $signs and 'quotes'"
         run(extra_env={"SMTP_PASSWORD_MAIL": nasty})
         passed = open(os.path.join(box, "env"), encoding="utf-8").read()
@@ -223,8 +244,7 @@ def main() -> int:
             run("stop")
         except Exception:                                      # noqa: BLE001
             pass
-        if os.path.exists(creds):
-            os.remove(creds)
+        _forget(creds)
         if saved is not None:
             with open(creds, "w", encoding="utf-8") as fh:
                 fh.write(saved)
