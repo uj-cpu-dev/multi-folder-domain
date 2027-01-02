@@ -23,6 +23,12 @@ multi-folder-domain/
 
 Adding a site is: copy a folder, change `site.json`, push.
 
+One of the folders is not a static site. **[`sender/`](sender/README.md)**
+is an application for sending a few careful emails a day to contractors,
+from domains you own. It has its own README covering how to run it on
+your own machine, how it gets deployed, and where its passwords come
+from.
+
 ---
 
 ## How it works
