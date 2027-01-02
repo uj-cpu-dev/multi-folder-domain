@@ -607,5 +607,66 @@ card = sc.budget_card(b2, MON)
 ok("and without identities the panel still renders", "<h2>Today</h2>" in card)
 ok("showing a dash instead of an address", "&mdash;" in card)
 
+# ─────────────────────────────────────────────────────────────────────
+# Building a Budget must not change the config it was handed.
+#
+# This is here because of a real bug. Per-sender sending hours were
+# parsed by Budget._validate, which wrote "_start" and "_end" INTO each
+# sender entry. senderconfig.identities() then refused those as unknown
+# sender keys — so the app loaded its rules, built a Budget, and ended
+# up with NO SENDERS AT ALL. The page still rendered. check_config.py
+# still passed, because it calls identities() without ever building a
+# Budget.
+#
+# The order is what mattered, and nothing tested the order.
+# ─────────────────────────────────────────────────────────────────────
+print("\n\033[1mA BUDGET MUST NOT CHANGE THE CONFIG IT IS GIVEN\033[0m")
+import copy as _copy
+import sendbudget as _sb
+
+_cfg = {
+    "timezone": "Europe/London", "sendDays": [1, 2, 3, 4],
+    "windowStart": "09:00", "windowEnd": "17:00",
+    "providerDailyLimit": 550, "globalDailyCap": 10, "cooldownDays": 30,
+    "mode": "test", "testRecipients": ["me@example.com"],
+    "smtp": {"host": "mail.example.com", "port": 587},
+    "senders": {
+        "plain": {"domain": "a.com", "mailbox": "hi", "fromName": "A",
+                  "passwordEnv": "SMTP_PASSWORD_A", "dailyCap": 5,
+                  "hourlyLimit": 5, "message": "intro"},
+        "timed": {"domain": "b.com", "mailbox": "hi", "fromName": "B",
+                  "passwordEnv": "SMTP_PASSWORD_B", "dailyCap": 5,
+                  "hourlyLimit": 5, "message": "intro",
+                  "windowStart": "11:00", "windowEnd": "13:00"},
+    },
+}
+_before = _copy.deepcopy(_cfg["senders"])
+_path = tempfile.mktemp(suffix=".db")
+_b = _sb.Budget(_path, _copy.deepcopy(_cfg))
+
+ok("the sender entries are untouched after building a Budget",
+   _cfg["senders"] == _before,
+   "Budget._validate wrote into them; identities() then rejected the "
+   "keys it added and every sender disappeared")
+
+# And the order that actually broke: Budget first, identities second.
+_b2 = _sb.Budget(tempfile.mktemp(suffix=".db"), _cfg)
+try:
+    _ids = sc.identities(_cfg)
+    _worked, _why = True, ""
+except Exception as exc:                                       # noqa: BLE001
+    _worked, _why = False, str(exc)
+ok("identities() still works after a Budget has been built", _worked, _why)
+ok("and it finds both senders, not none",
+   _worked and sorted(_ids) == ["plain", "timed"],
+   sorted(_ids) if _worked else "identities() raised")
+ok("the domain with its own hours kept them",
+   _b2.sender_window("timed")[2] == "11:00-13:00",
+   _b2.sender_window("timed"))
+ok("and the other one uses the global window",
+   _b2.sender_window("plain")[2] == "09:00-17:00",
+   _b2.sender_window("plain"))
+_b.close(); _b2.close()
+
 print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m\n")
 sys.exit(1 if FAIL else 0)

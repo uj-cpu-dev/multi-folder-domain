@@ -1458,8 +1458,74 @@ def deploy_payload(instance_id: str, payload: bytes) -> None:
             # container first, using an image that is already on the host.
             "docker run --rm -v \"$PWD/Caddyfile\":/etc/caddy/Caddyfile:ro "
             "caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile",
+            # ---------------------------------------------------------
+            # Room to build in.
+            #
+            # Every deploy writes a new image. The old one is not
+            # deleted, it is untagged — a dangling image nothing
+            # references and nothing removes until the weekly cron.
+            # Push six times in three days and the disk fills, and the
+            # symptom is not "no space": it is a build that dies
+            # halfway through "exporting layers" and a release that
+            # rolls itself back.
+            #
+            # So: say how full the disk is, and if it is tight, clear
+            # the junk BEFORE building rather than after failing.
+            # Dangling images only, plus a capped build cache. Never
+            # `image prune -a`, which would also delete the base images
+            # and the previous release's tagged image.
+            # ---------------------------------------------------------
+            # ---------------------------------------------------------
+            # Room to build in.
+            #
+            # Every deploy writes a new image. The old one is not
+            # deleted, it is untagged - a dangling image nothing
+            # references and nothing removes until the weekly cron.
+            # Push six times in three days and the disk fills, and the
+            # symptom is not "no space left": it is a build that dies
+            # halfway through "exporting layers" and a release that
+            # rolls itself back with no obvious reason.
+            #
+            # So: say how full the disk is, and if it is tight, clear
+            # the junk BEFORE building rather than after failing.
+            #
+            # Dangling images only, plus a capped build cache. Never
+            # `image prune -a`, which would also throw away the base
+            # images and the previous release's tagged one.
+            #
+            # df -P and awk rather than df --output=, which is GNU only.
+            # ---------------------------------------------------------
+            "echo '--- disk before building ---'",
+            "df -h / | tail -1",
+            "USED=$(df -P / | awk 'NR==2 {gsub(\"%\",\"\",$5); print $5}')",
+            'if [ "${USED:-0}" -ge 70 ]; then '
+            'echo "disk is ${USED}% full - clearing space before the build"; '
+            "docker image prune -f >/dev/null 2>&1 || true; "
+            "docker builder prune -f --keep-storage 2GB >/dev/null 2>&1 "
+            "|| true; "
+            "df -h / | tail -1; "
+            "fi",
             "echo '--- building and starting ---'",
             "docker compose up -d --build --remove-orphans --wait --wait-timeout 600",
+            # ---------------------------------------------------------
+            # And tidy up after a build that worked. AFTER, not before
+            # as a matter of course: the images the running containers
+            # use are tagged and referenced so they are safe either
+            # way, but there is no reason to throw away a warm build
+            # cache on every push while the disk is fine.
+            #
+            # Dangling only. Rollback rebuilds from the source kept in
+            # /srv/mfd.prev rather than from a saved image, so nothing
+            # here can take the way back away.
+            # ---------------------------------------------------------
+            "echo '--- tidying up old images ---'",
+            "BEFORE=$(df -P / | awk 'NR==2 {print $4}')",
+            "docker image prune -f 2>&1 | tail -1 || true",
+            "docker builder prune -f --keep-storage 2GB 2>&1 | tail -1 "
+            "|| true",
+            "AFTER=$(df -P / | awk 'NR==2 {print $4}')",
+            'echo "freed $(( (AFTER - BEFORE) / 1024 )) MB"',
+            "df -h / | tail -1",
             # The Caddyfile is a bind mount. Compose compares service
             # definitions, not file contents, so a changed Caddyfile alone
             # leaves the container running with the OLD config and nothing

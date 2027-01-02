@@ -197,6 +197,7 @@ class Budget:
         # rather than at send time: a typo in one domain's hours should
         # stop the container at startup like every other config mistake,
         # not go unnoticed until that domain's first send of the day.
+        own_windows: dict = {}
         for name, entry in (cfg.get("senders") or {}).items():
             has_start = "windowStart" in (entry or {})
             has_end = "windowEnd" in (entry or {})
@@ -216,8 +217,15 @@ class Budget:
                     f"must be before 'windowEnd' ({entry['windowEnd']}). A "
                     "window that wraps midnight would put one day's sending "
                     "into two.")
-            entry["_start"] = own_start
-            entry["_end"] = own_end
+            # Kept here, NOT written back into the sender entry. The
+            # entry is part of the config dict that senderconfig
+            # validates, and it refuses keys it does not recognise —
+            # so stashing _start there made every sender vanish the
+            # moment a Budget had been built. The page still rendered,
+            # which is what made it nasty.
+            own_windows[name] = (own_start, own_end,
+                                 "%s-%s" % (entry["windowStart"],
+                                            entry["windowEnd"]))
         if start >= end:
             raise ConfigError(
                 f"'windowStart' ({cfg['windowStart']}) must be before 'windowEnd' "
@@ -225,6 +233,10 @@ class Budget:
                 "send on each side of the day boundary."
             )
         out["_start"], out["_end"] = start, end
+        # Carried at the TOP level, where a leading underscore is
+        # already tolerated, rather than inside each sender entry
+        # where senderconfig rejects unknown keys.
+        out["_own_windows"] = own_windows
 
         for key in ("providerDailyLimit", "globalDailyCap"):
             value = _require(cfg, key)
@@ -496,10 +508,9 @@ class Budget:
 
     def sender_window(self, sender: str = "") -> tuple:
         """This domain's hours, or the global ones. (start, end, text)."""
-        entry = (self.cfg.get("senders") or {}).get(sender or "") or {}
-        if "_start" in entry and "_end" in entry:
-            return (entry["_start"], entry["_end"],
-                    "%s-%s" % (entry["windowStart"], entry["windowEnd"]))
+        own = (self.cfg.get("_own_windows") or {}).get(sender or "")
+        if own:
+            return own
         return (self.cfg["_start"], self.cfg["_end"],
                 "%s-%s" % (self.cfg["windowStart"], self.cfg["windowEnd"]))
 

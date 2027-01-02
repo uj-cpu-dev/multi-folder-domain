@@ -73,7 +73,26 @@ def main() -> int:
     good("mode is %r, global daily cap %s"
          % (cfg.get("mode"), cfg.get("globalDailyCap")))
 
-    # 2. The part that broke the deploy: every sender fully described.
+    # 2. Build the ledger FIRST, in the order the app does.
+    #
+    # This order is not cosmetic. Budget validates the config, and a
+    # bug once had it writing its own keys into each sender entry —
+    # after which identities() refused them and the app ran with no
+    # senders at all. This script passed anyway, because it used to
+    # call identities() on a config no Budget had touched. A check
+    # that does not start the app the way the app starts is a check
+    # that can tell you everything is fine while it is not.
+    try:
+        import sendbudget
+        probe = sendbudget.Budget(":memory:", cfg)
+        probe.close()
+    except Exception as exc:                                   # noqa: BLE001
+        bad("the sending rules will not load into the ledger.")
+        print("\n  %s\n" % exc)
+        return 1
+    good("the ledger accepts them")
+
+    # 3. Every sender still fully described, after that.
     try:
         ids = senderconfig.identities(cfg)
     except Exception as exc:                                   # noqa: BLE001
@@ -84,7 +103,7 @@ def main() -> int:
     good("%d sender%s: %s" % (len(ids), "" if len(ids) == 1 else "s",
                               ", ".join(sorted(ids))))
 
-    # 3. Each sender's message file really exists. identities() checks
+    # 4. Each sender's message file really exists. identities() checks
     #    that the NAME is text; it cannot know whether the file is
     #    there, and a missing one only shows up when a send is armed.
     problems = 0
@@ -109,7 +128,7 @@ def main() -> int:
         else:
             good("sender %r -> messages/%s.txt" % (name, wanted))
 
-    # 4. Which passwords the box will need. Named, never read.
+    # 5. Which passwords the box will need. Named, never read.
     print("\n  Secrets the deployed box needs (names only):")
     for name in sorted(ids):
         env = (cfg.get("senders", {}).get(name, {}) or {}).get("passwordEnv")
