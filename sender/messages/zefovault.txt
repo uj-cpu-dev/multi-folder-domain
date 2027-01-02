@@ -1,11 +1,13 @@
-Subject: Quick question about work in {{town}}
+Subject: Introducing Zefovault
 
-Hello {{name|there}},
+Hi,
 
-I came across {{company}} while looking for trades covering {{town}}.
+I'm Cathy Jones, i work as a financial advisor and i'm reaching out to briefly introduce Zefovault. We are a cryptocurrency startup helping businesses integrate crypto solutions into their existing financial workflows.
 
-Are you taking on new work at the moment? If so I will send over the
-details and you can tell me whether it is the sort of job you do.
+To give you a practical way to evaluate our platform, we are currently offering new business accounts $5 in Bitcoin (or any other cryptocurrency of your choice). This allows you to test live functionality on our platform without committing any of your own capital.
+
+Would you be open to taking a look? Simply reply to this email, and I will gladly send over your direct sign-up link.
+Kind regards,
 
 Cathy Jones
 c.jones@zefovault.com
