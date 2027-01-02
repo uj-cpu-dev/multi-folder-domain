@@ -1417,7 +1417,14 @@ def signed_fetch(payload: bytes) -> list[str]:
     ]
 
 
-def deploy_payload(instance_id: str, payload: bytes) -> None:
+def deploy_payload(instance_id: str, payload: bytes,
+                   sites: list[dict[str, Any]]) -> None:
+    """Ship the folders and bring the containers up.
+
+    `sites` is needed because the images are built one at a time, and
+    only this side knows which services have a build context — asking
+    the box would mean parsing compose output in POSIX sh.
+    """
     step("Shipping the folders and config")
     encoded = base64.b64encode(payload).decode()
     log(f"payload {len(payload):,} bytes raw, {len(encoded):,} encoded")
@@ -1965,7 +1972,9 @@ def main() -> None:
     wait_for_docker(instance_id)
 
     try:
-        deploy_payload(instance_id, build_payload(sites, caddyfile, compose))
+        deploy_payload(instance_id,
+                       build_payload(sites, caddyfile, compose),
+                       sites)
         verify_running_config(instance_id)
         healthy = health_check(instance_id, sites)
         reason = "" if healthy else "the new release did not come up healthy"
