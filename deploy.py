@@ -1495,8 +1495,54 @@ def deploy_payload(instance_id: str, payload: bytes) -> None:
             #
             # df -P and awk rather than df --output=, which is GNU only.
             # ---------------------------------------------------------
-            "echo '--- disk before building ---'",
+            # ---------------------------------------------------------
+            # ROOM TO BUILD IN
+            #
+            # A t3.micro has 1 GB of RAM. `docker compose up --build`
+            # builds every service AT ONCE, and two image builds on a
+            # gigabyte is how a build dies partway through "exporting
+            # layers" with no error worth reading — the kernel kills a
+            # BuildKit worker and compose just says it failed.
+            #
+            # So: check the room, make sure swap is really on, then
+            # build ONE AT A TIME. Twenty seconds slower, and it stops
+            # being a coin toss.
+            #
+            # POSIX sh throughout — SSM runs /bin/sh, which is dash.
+            # /proc/meminfo rather than `free`, which is not everywhere.
+            # ---------------------------------------------------------
+            "echo '--- what this box has to build with ---'",
+            "awk '/MemTotal|MemAvailable|SwapTotal|SwapFree/ "
+            "{printf \"  %-14s %6.0f MB\\n\", $1, $2/1024}' /proc/meminfo",
             "df -h / | tail -1",
+
+            # Swap is what keeps a 1 GB box from losing a build. The
+            # bootstrap makes it, but a rebuilt or resized box may not
+            # have it, and a missing swapfile is silent until a build
+            # dies. Check every time; it costs nothing when it is there.
+            "SWAP=$(awk '/SwapTotal/ {print $2}' /proc/meminfo)",
+            'if [ "${SWAP:-0}" -lt 524288 ]; then '
+            'echo "swap is off or small - turning it on before building"; '
+            "if [ ! -f /swapfile ]; then "
+            "{ fallocate -l 2G /swapfile && chmod 600 /swapfile "
+            "&& mkswap /swapfile >/dev/null 2>&1; } || true; fi; "
+            "swapon /swapfile >/dev/null 2>&1 || true; "
+            # Every line here ends "|| true". Swap is an optimisation,
+            # and an optimisation that can kill a deploy is worse than
+            # no optimisation: under `set -e` a read-only /etc/fstab
+            # would stop the release for a reason that has nothing to
+            # do with the release.
+            "{ grep -q '^/swapfile' /etc/fstab 2>/dev/null "
+            "|| echo '/swapfile none swap sw 0 0' >> /etc/fstab; } "
+            "|| true; "
+            "awk '/SwapTotal/ {printf \"  swap is now %.0f MB\\n\", "
+            "$2/1024}' /proc/meminfo || true; "
+            "fi",
+
+            # Clear the junk before building if the disk is tight.
+            # Dangling images and a capped cache only — never
+            # `image prune -a`, which would also throw away the base
+            # images and the previous release's tagged one.
             "USED=$(df -P / | awk 'NR==2 {gsub(\"%\",\"\",$5); print $5}')",
             'if [ "${USED:-0}" -ge 70 ]; then '
             'echo "disk is ${USED}% full - clearing space before the build"; '
@@ -1505,18 +1551,48 @@ def deploy_payload(instance_id: str, payload: bytes) -> None:
             "|| true; "
             "df -h / | tail -1; "
             "fi",
-            "echo '--- building and starting ---'",
-            "docker compose up -d --build --remove-orphans --wait --wait-timeout 600",
+            # One service at a time. Each one says what happened if it
+            # fails, instead of leaving you to reason backwards from a
+            # timestamp — and retries ONCE if the box ran out of
+            # memory, because by then the failed build's workers have
+            # exited and the room they were using is back.
+            *[line for site in sites for line in (
+                f"echo '--- building {site['folder']} ---'",
+                f"if ! docker compose build {site['folder']}; then"
+                f"  echo '--- that build failed. what the box looked like: ---';"
+                "  awk '/MemTotal|MemAvailable|SwapTotal|SwapFree/"
+                ' {printf \"    %-14s %6.0f MB\\n\", $1, $2/1024}\''
+                " /proc/meminfo;"
+                "  df -h / | tail -1;"
+                "  OOM=$(dmesg 2>/dev/null | tail -60 |"
+                " grep -ci -E 'killed process|out of memory' || true);"
+                '  if [ "${OOM:-0}" -gt 0 ]; then'
+                "    echo '    the kernel killed something for memory"
+                " - this is the 1 GB box, not your code';"
+                f"    echo '--- trying {site['folder']} once more, now that"
+                " the room is back ---';"
+                f"    docker compose build {site['folder']};"
+                "  else"
+                "    echo '    nothing in dmesg about memory, so this is"
+                " the build itself';"
+                "    exit 1;"
+                "  fi;"
+                "fi",
+            )],
+            "echo '--- starting them ---'",
+            # No --build here: everything is already built, one at a
+            # time, above. Compose recreates a container whose image
+            # changed without being told to rebuild it.
+            "docker compose up -d --remove-orphans --wait --wait-timeout 600",
+
             # ---------------------------------------------------------
-            # And tidy up after a build that worked. AFTER, not before
-            # as a matter of course: the images the running containers
-            # use are tagged and referenced so they are safe either
-            # way, but there is no reason to throw away a warm build
+            # Tidy up after a build that worked. AFTER, not before as a
+            # matter of course: there is no reason to throw away a warm
             # cache on every push while the disk is fine.
             #
-            # Dangling only. Rollback rebuilds from the source kept in
-            # /srv/mfd.prev rather than from a saved image, so nothing
-            # here can take the way back away.
+            # Rollback rebuilds from the source kept in /srv/mfd.prev
+            # rather than from a saved image, so nothing here can take
+            # the way back away.
             # ---------------------------------------------------------
             "echo '--- tidying up old images ---'",
             "BEFORE=$(df -P / | awk 'NR==2 {print $4}')",
