@@ -385,7 +385,8 @@ ICONS = {
     "send": '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/>',
     "lists": '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
     "messages": '<path d="M4 4h16v12H7l-3 3z"/>',
-    "inbox": '<path d="M3 12h5l2 3h4l2-3h5M4 5h16l1 7v7H3v-7z"/>',
+    "suppressed": '<path d="M18 6 6 18M6 6l12 12"/>',
+    "network": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18"/>',
     "activity": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
     "domains": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18"/>',
@@ -394,7 +395,8 @@ ICONS = {
 MAX_DOMAINS = 10
 
 SECTIONS = [("dash", "Dashboard"), ("messages", "Compose"),
-            ("lists", "Lists"), ("inbox", "Inbox"),
+            ("lists", "Lists"), ("network", "Network"),
+            ("suppressed", "Suppressed"),
             ("activity", "Activity"), ("settings", "Settings")]
 
 
@@ -523,8 +525,29 @@ def sidebar(ledger, ids: dict, gate, now: datetime, active: str,
             f'<span class=dsub>{E(sub)}</span></span>'
             f'<span class="st {dot}"></span></a>')
 
-    allowed, _why, detail = (ledger.window_state(now) if ledger
-                             else (False, "", "no config"))
+    allowed, _why, detail = (
+        ledger.window_state(now, scope) if ledger else (False, "", "no config"))
+
+    # Two different facts, kept apart. The mode is a setting that does
+    # not change during a day. Whether today's test copy has gone is a
+    # task, and it clears when it is done.
+    flags = [(("ok" if allowed else "hm"), detail)]
+    if ledger:
+        mode = ledger.cfg.get("mode", "?")
+        if mode == "test":
+            flags.append(("hm", "test mode \u2014 only testRecipients"))
+        else:
+            flags.append(("no", "LIVE \u2014 real addresses"))
+        owed = [ids[n].domain for n in sorted(ids)
+                if not ledger.tested_today(n, now)] if ids else []
+        if mode == "test" or owed:
+            if owed and len(owed) == len(ids):
+                flags.append(("hm", "test copy not sent yet today"))
+            elif owed:
+                flags.append(("hm", "no test copy yet: "
+                              + ", ".join(owed)))
+            else:
+                flags.append(("ok", "test copy sent today"))
     return (
         '<aside class=side>'
         f'<div class=navcard>{"".join(nav)}</div>'
@@ -534,12 +557,9 @@ def sidebar(ledger, ids: dict, gate, now: datetime, active: str,
         f'Domains<span class=cnt>{len(ids)}</span></div>'
         f'<div class=domlist>{"".join(rows)}</div></div>'
         '<div class="navcard" style="padding:14px">'
-        f'<div class=flagline>'
-        f'<span class="st {"ok" if allowed else "hm"}"></span>'
-        f'<span>{E(detail)}</span></div>'
-        f'<div class=flagline><span class="st hm"></span>'
-        f'<span>{E(ledger.cfg["mode"] if ledger else "?")} mode</span></div>'
-        '</div></aside>')
+        + "".join(f'<div class=flagline><span class="st {cls}"></span>'
+                  f'<span>{E(word)}</span></div>' for cls, word in flags)
+        + '</div></aside>')
 
 
 # ── dashboard ────────────────────────────────────────────────────────
@@ -822,16 +842,74 @@ def messages_view(ids: dict, msgs: dict) -> str:
             + cards)
 
 
-def inbox_view() -> str:
-    return ('<div class=card><div class=ch><h2>Inbox</h2></div>' +
-            todo("not built", "Nobody is reading the bounces",
-                 "Replies, hard and soft bounces, complaints and opt-outs all "
-                 "arrive in the sending mailbox and nothing reads them. Until "
-                 "an IMAP reader exists, a bad list cannot stop itself, and "
-                 "every delivery figure on this dashboard is missing.") +
-            '<div class="note bad" style="margin-top:14px">This is the single '
-            'biggest gap. A few per cent of hard bounces will burn a sending '
-            'domain, and right now that would happen silently.</div></div>')
+def suppressed_view(ledger, note: str = "", note_kind: str = "ok") -> str:
+    """Everyone who will never be written to again, and a way back.
+
+    This was the Inbox tab, which told you for weeks that nobody was
+    reading the bounces and that this was the biggest gap. That stopped
+    being true the day it was decided that the mailbox is read by a
+    person, not by this. A tab arguing for a thing we chose not to do
+    is worse than no tab.
+
+    What it does instead is the thing that WAS missing: the bounce
+    paste box is a one-way door, and a single mistyped address would
+    quietly drop a real vendor from every list for ever with nothing to
+    show for it. Now you can see the list and take one back.
+    """
+    msg = f'<div class="note {note_kind}">{E(note)}</div>' if note else ""
+    try:
+        rows = ledger.list_suppressed() if ledger else []
+    except Exception as exc:                                   # noqa: BLE001
+        print(f"list_suppressed failed: {exc!r}", flush=True)
+        rows = []
+
+    if rows:
+        body = ""
+        for r in rows:
+            when = (r["added_at"] or "")[:10]
+            why = r["reason"] or "—"
+            body += (
+                f'<div class=domrow>'
+                f'<span class=dmeta><span class=dnm>{E(r["address"])}</span>'
+                f'<span class=dsub>{E(why)} &middot; {E(when)}</span></span>'
+                f'<form method=post action="/unsuppress" style="margin:0">'
+                f'<input type=hidden name=address value="{E(r["address"])}">'
+                f'<button class="btn ghost" type=submit>Remove</button>'
+                f'</form></div>')
+        listing = (f'<div class=card><div class=ch><h2>'
+                   f'{len(rows)} address{"" if len(rows) == 1 else "es"} '
+                   f'will never be written to again</h2></div>'
+                   f'<div class=hint style="margin:0 0 10px">Taking one off '
+                   f'puts it back in the queue for any list it is on. An '
+                   f'address that genuinely bounced should stay here.</div>'
+                   f'<div class=domlist>{body}</div></div>')
+    else:
+        listing = ('<div class=card><div class=ch><h2>Nobody is '
+                   'suppressed</h2></div><div class=hint>Addresses you '
+                   'record below, and anyone who opts out, appear here.'
+                   '</div></div>')
+
+    return f"""
+<div class=card>
+  <div class=ch><h2>Suppressed</h2></div>
+  {msg}
+  <div class=hint style="margin:0 0 12px">
+    Nothing reads your mailbox &mdash; replies and bounces are yours to
+    read. When you see one bounce, paste it here: it is suppressed at
+    once, so nothing writes to it again, and it starts counting towards
+    the bounce rate on the dashboard.
+  </div>
+  <form method=post action="/bounces" class=proxyform>
+    <label for=bouncebox2>Addresses that bounced (one per line, or
+      commas)</label>
+    <textarea id=bouncebox2 name=addresses rows=4 spellcheck=false
+      placeholder="someone@example.com&#10;another@example.com"></textarea>
+    <div class=prow>
+      <button class=btn type=submit>Record these as bounced</button>
+    </div>
+  </form>
+</div>
+{listing}"""
 
 
 def activity_view(ledger, scope: str = "") -> str:
@@ -944,6 +1022,70 @@ BOUNCE_WORDS = {
 }
 BOUNCE_COLOUR = {"quiet": "var(--faint)", "ok": "var(--c-send)",
                  "watch": "var(--warn)", "stop": "var(--bad)"}
+
+
+def where_card(where) -> str:
+    """The address this copy would send from, and whether that is fine.
+
+    The point of it: you should not have to remember a rule about
+    which machine is safe to send from. Run it anywhere — a laptop, a
+    Pi, a rented box, the server — and the page tells you what the
+    world will see and what the lists make of it.
+    """
+    got, checked = where if where else (None, 0)
+    if not got:
+        return """
+<div class=card>
+  <div class=ch><h2>Sending from</h2></div>
+  <div class=hint style="margin:0 0 11px">
+    Mail leaves from whatever address <b>this machine</b> has, and that
+    address goes into the Received header of everything you send. It
+    has not been looked up yet.
+  </div>
+  <form method=post action="/where" style="margin:0">
+    <button class=btn type=submit>Check now</button>
+  </form>
+</div>"""
+
+    colour = "var(--c-send)" if got.get("ok") else "var(--bad)"
+    if got.get("homeish"):
+        colour = "var(--warn)"
+    when = (datetime.fromtimestamp(checked, timezone.utc)
+            .strftime("%d %b %H:%M UTC") if checked else "just now")
+    name = got.get("name") or "no reverse name"
+    bits = ""
+    for row in got.get("lists", []):
+        mark = {"listed": "LISTED", "clean": "clean",
+                "no answer": "no answer"}.get(row["state"], row["state"])
+        tone = ("var(--bad)" if row["state"] == "listed"
+                else "var(--faint)" if row["state"] == "no answer"
+                else "var(--c-send)")
+        bits += (f'<span class=dsub style="color:{tone}">'
+                 f'{E(row["list"])} {E(mark)}</span>&#160;&#160;')
+
+    body = (f'<div class=domrow><span class=dmeta>'
+            f'<span class=dnm>{E(got.get("ip") or "unknown")}</span>'
+            f'<span class=dsub>{E(name)}</span></span></div>'
+            f'<div style="margin:8px 0 2px">{bits}</div>'
+            if got.get("ip") else
+            f'<div class="note bad">{E(got.get("error") or "unknown")}</div>')
+
+    return f"""
+<div class=card>
+  <div class=ch><h2>Sending from</h2></div>
+  {body}
+  <div class=flagline style="margin-top:10px">
+    <span class=dotx style="background:{colour}"></span>
+    <span><b>{E(got.get("verdict") or "")}</b></span>
+  </div>
+  <div class=hint style="margin-top:9px">
+    Whatever machine this is running on, this is the address that lands
+    in your Received headers. Checked {E(when)}.
+  </div>
+  <form method=post action="/where" style="margin-top:9px">
+    <button class="btn ghost" type=submit>Check again</button>
+  </form>
+</div>"""
 
 
 def bounce_card(ledger, ids: dict, now: datetime, note: str = "",
@@ -1136,7 +1278,7 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
          active: str = "dash", send_note: str = "", list_note: str = "",
          results: str = "", compose: dict | None = None,
          funnel_rows=None, scope: str = "",
-         bounce_note: str = "", note_kind: str = "ok",
+         bounce_note: str = "", note_kind: str = "ok", where=None,
          local: bool = False) -> str:
     msgs = msgs or {}
     compose = compose or {}
@@ -1153,6 +1295,7 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
         views = (
             f'<section class="view{" on" if active=="dash" else ""}" id=dash>'
             f'{alert}{dashboard(ledger, ids, gate, now)}'
+            f'{where_card(where)}'
             f'{bounce_card(ledger, ids, now, bounce_note, note_kind)}'
             f'</section>'
             f'<section class="view{" on" if active=="lists" else ""}" id=lists>'
@@ -1162,7 +1305,9 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
             f' id=messages>'
             f'{composeui.compose_view(ledger, ids, now, scope=scope, **compose)}'
             f'</section>'
-            f'<section class="view" id=inbox>{inbox_view()}</section>'
+            f'<section class="view{" on" if active=="suppressed" else ""}"'
+            f' id=suppressed>{suppressed_view(ledger, bounce_note, note_kind)}'
+            f'</section>'
             f'<section class="view{" on" if active=="activity" else ""}" id=activity>'
             f'{activity_view(ledger, scope)}</section>'
             f'<section class="view{" on" if active=="network" else ""}"'
@@ -1183,9 +1328,15 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
     # run on the wrong one. The local copy says so, first thing.
     here = "On this machine, not the server. " if local else ""
     if mode == "test":
-        ribbon_cls = "r-test"
-        ribbon = (here + "Test mode. Nothing can reach anyone except "
-                  "the addresses in testRecipients.")
+        # No ribbon in test mode. It said the same thing every hour of
+        # every day, which is how a banner stops being read — and
+        # Compose says it again at the moment it matters. The sidebar
+        # carries the mode quietly instead.
+        #
+        # LIVE keeps its ribbon below, and always will: "this reaches
+        # real strangers" is the one state that must never be quiet.
+        ribbon_cls = ""
+        ribbon = here.strip()
     elif mode == "live":
         ribbon_cls = "r-live"
         ribbon = (here + "LIVE. Armed runs go to real addresses on "
@@ -1207,6 +1358,8 @@ def page(*, title: str, ok: bool, headline: str, detail: str, ledger, ids: dict,
         chip = ('<a class=inscope href="/?tab=settings">'
                 '<span class=dotx style="background:var(--faint)"></span>'
                 f'all <b>{len(ids)}</b> domains</a>' if ids else "")
+    ribbon_html = ('<div class="ribbon ' + ribbon_cls + '">'
+                   + ribbon + "</div>") if ribbon else ""
     CUR = ' aria-current="page"'
     topnav = "".join(
         "<button" + (CUR if k == active else "")
@@ -1248,7 +1401,7 @@ catch(e){{}}
       0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M16 17l5-5-5-5M21 12H10"/>
       </svg></button></form>
 </div>
-<div class="ribbon {ribbon_cls}">{ribbon}</div>
+{ribbon_html}
 <div class=frame>{side}<div class=panel>{views}</div></div>
 <script>
 function toggleTheme(){{

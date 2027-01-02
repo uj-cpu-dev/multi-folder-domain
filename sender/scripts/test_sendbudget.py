@@ -731,6 +731,66 @@ ok("they land in the our-fault column instead",
    old["our_fault"] == 6, str(old))
 b.close()
 
+print("\n\033[1mEACH DOMAIN CAN KEEP ITS OWN HOURS\033[0m")
+from datetime import datetime as _dt, timezone as _tz
+
+def at(h, m=0):
+    # A Tuesday, which is a sending day.
+    return _dt(2026, 12, 29, h, m, tzinfo=_tz.utc)
+
+b, _ = budget(globalDailyCap=100, senders={
+    "wide":   {"dailyCap": 50, "hourlyLimit": 20},
+    "narrow": {"dailyCap": 50, "hourlyLimit": 20,
+               "windowStart": "12:00", "windowEnd": "14:00"}})
+
+ok("a domain with no hours of its own uses the global ones",
+   b.window_state(at(10), "wide")[0] is True)
+ok("and is shut outside them", b.window_state(at(18), "wide")[0] is False)
+
+ok("a domain with its own hours is shut before them",
+   b.window_state(at(10), "narrow")[0] is False,
+   "10:00 is inside the global window but outside 12:00-14:00")
+ok("open inside them", b.window_state(at(13), "narrow")[0] is True)
+ok("and shut after them", b.window_state(at(14, 1), "narrow")[0] is False)
+ok("the reason names ITS window, not the global one",
+   "12:00-14:00" in b.window_state(at(10), "narrow")[2],
+   b.window_state(at(10), "narrow")[2])
+
+ok("at 10:00 one domain is open and the other is not",
+   b.window_state(at(10), "wide")[0] and not b.window_state(at(10), "narrow")[0])
+
+print("\n  -- and the claim honours it, not just the page --")
+ok("the narrow domain cannot claim at 10:00",
+   b.claim("narrow", "a@x.com", at(10)).allowed is False)
+ok("the wide one can", b.claim("wide", "b@x.com", at(10)).allowed is True)
+ok("the narrow one can at 13:00",
+   b.claim("narrow", "c@x.com", at(13)).allowed is True)
+ok("and the refusal says it is the clock",
+   b.claim("narrow", "d@x.com", at(10)).reason == sb.OUTSIDE_WINDOW)
+
+print("\n  -- what the page says --")
+ok("the words say when a domain has its own hours",
+   "its own hours" in b.window_text_for("narrow"), b.window_text_for("narrow"))
+ok("and stay quiet when it does not",
+   "its own hours" not in b.window_text_for("wide"), b.window_text_for("wide"))
+ok("asking with no domain still gives the global window",
+   b.window_text_for("") == b.window_text(), b.window_text_for(""))
+b.close()
+
+print("\n  -- half a window is a mistake, caught at startup --")
+for bad, why in (({"windowStart": "10:00"}, "only a start"),
+                 ({"windowEnd": "15:00"}, "only an end"),
+                 ({"windowStart": "15:00", "windowEnd": "10:00"}, "backwards"),
+                 ({"windowStart": "25:00", "windowEnd": "26:00"}, "not a time")):
+    entry = {"dailyCap": 5, "hourlyLimit": 5}
+    entry.update(bad)
+    try:
+        bb, _ = budget(globalDailyCap=10, senders={"odd": entry})
+        bb.close(); refused = False
+    except sb.ConfigError:
+        refused = True
+    ok("refused: %s" % why, refused, "it accepted %s" % bad)
+
 print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m\n")
 sys.exit(1 if FAIL else 0)
 

@@ -480,7 +480,9 @@ class Handler(BaseHTTPRequestHandler):
             self.path.split("?", 1)[1] if "?" in self.path else "",
             keep_blank_values=True)
         tab = (query.get("tab") or ["dash"])[0]
-        if tab not in {"dash", "messages", "lists", "inbox", "activity",
+        if tab == "inbox":
+            tab = "suppressed"          # the tab was renamed; old links work
+        if tab not in {"dash", "messages", "lists", "suppressed", "activity",
                        "network", "settings"}:
             tab = "dash"
         scope = self._scope(query)
@@ -689,7 +691,8 @@ class Handler(BaseHTTPRequestHandler):
             # The same note, shown on the bounce card when that is the
             # tab we are returning to. Otherwise the confirmation for a
             # paste lands on Compose, where nobody is looking.
-            bounce_note=note if active == "dash" else "",
+            bounce_note=note if active in ("dash", "suppressed") else "",
+            where=where_cached(),
             note_kind=note_kind,
             compose={"sender": sender or (sorted(_ids)[0] if _ids else ""),
                      "subject": subject, "body": body,
@@ -716,8 +719,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._pause()
         if path == "/disarm":
             return self._disarm()
+        if path == "/where":
+            return self._where()
         if path == "/bounces":
             return self._bounces()
+        if path == "/unsuppress":
+            return self._unsuppress()
         if path == "/proxy":
             return self._proxy()
         if path == "/list-delete":
@@ -851,6 +858,15 @@ class Handler(BaseHTTPRequestHandler):
         self._render(note="Cancelled. Nothing further will go out today "
                           "until something is armed again.")
 
+    def _where(self):
+        """Look up this machine's sending address, on request."""
+        where_from(force=True)
+        got, _ = where_cached()
+        return self._render(active="dash",
+                            note_kind="ok" if got.get("ok") else "bad",
+                            note="Sending address: %s"
+                                 % (got.get("verdict") or "unknown"))
+
     # ----------------------------------------------------------- bounces
 
     def _bounces(self):
@@ -866,14 +882,14 @@ class Handler(BaseHTTPRequestHandler):
         parts = [bit for chunk in raw.replace(",", "\n").splitlines()
                  for bit in [chunk.strip()] if bit]
         if not parts:
-            return self._render(active="dash", note_kind="bad",
+            return self._render(active="suppressed", note_kind="bad",
                                 note="Nothing was pasted in, so nothing "
                                      "was recorded.")
         got = ledger.record_bounces(parts, int(time.time()))
         print("bounces recorded: %s" % got, flush=True)
         if not got["added"] and not got["already"]:
             return self._render(
-                active="dash", note_kind="bad",
+                active="suppressed", note_kind="bad",
                 note="None of those %d line(s) look like email addresses, "
                      "so nothing was recorded." % len(parts))
         bits = []
@@ -884,7 +900,26 @@ class Handler(BaseHTTPRequestHandler):
         skipped = len(parts) - got["seen"]
         if skipped > 0:
             bits.append("%d ignored as not addresses" % skipped)
-        return self._render(active="dash", note=" &middot; ".join(bits) + ".")
+        return self._render(active="suppressed",
+                            note=" &middot; ".join(bits) + ".")
+
+    def _unsuppress(self):
+        """Put one address back. The way out of the one-way door."""
+        ledger, _ = budget()
+        if ledger is None:
+            return self._render(active="suppressed")
+        address = (self._form().get("address", "") or "").strip().lower()
+        if not address:
+            return self._render(active="suppressed", note_kind="bad",
+                                note="No address was given.")
+        if ledger.unsuppress(address):
+            print("unsuppressed %s" % address, flush=True)
+            return self._render(
+                active="suppressed",
+                note="%s is back in the queue for any list it is on."
+                     % address)
+        return self._render(active="suppressed", note_kind="bad",
+                            note="%s was not on the list." % address)
 
     # ----------------------------------------------------------- network
 
@@ -1031,6 +1066,39 @@ class Handler(BaseHTTPRequestHandler):
         print(f"list {given!r}: {len(found.usable)} usable of "
               f"{found.rows_read} rows", flush=True)
         self._render(active="lists", funnel_rows=rows)
+
+
+# Where this machine sends from, looked up at most once in a while.
+# NEVER on a page load: three DNS lookups and a TLS round trip on every
+# render would make the dashboard feel broken on a slow line, and the
+# answer changes by the hour at most.
+_where = {"checked": 0.0, "result": None}
+_where_lock = threading.Lock()
+WHERE_STALE = 6 * 3600
+
+
+def where_from(force: bool = False):
+    """The cached answer, or None if it has never been asked for."""
+    with _where_lock:
+        fresh = (_where["result"] is not None
+                 and time.time() - _where["checked"] < WHERE_STALE)
+        if fresh and not force:
+            return _where["result"], _where["checked"]
+    try:
+        got = proxy.where_am_i()
+    except Exception as exc:                                   # noqa: BLE001
+        got = {"ip": "", "name": "", "homeish": False, "lists": [],
+               "ok": False, "verdict": "could not tell",
+               "error": "%s: %s" % (type(exc).__name__, exc)}
+    with _where_lock:
+        _where["result"], _where["checked"] = got, time.time()
+        return got, _where["checked"]
+
+
+def where_cached():
+    """What we already know, without going near the network."""
+    with _where_lock:
+        return _where["result"], _where["checked"]
 
 
 def connect_for(ledger):

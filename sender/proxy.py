@@ -639,3 +639,87 @@ def summarise(result: dict) -> str:
         bits.append(result.get("error") or "")
         return "; ".join(b for b in bits if b)
     return "not usable: %s" % (result.get("error") or "unknown")
+
+# ------------------------------------------- where am I sending from
+
+def direct_exit_ip(timeout: float = DEFAULT_TIMEOUT, opener=None) -> str:
+    """This machine's own address, with no proxy in the way.
+
+    Over TLS for the same reason exit_ip is: the answer is only worth
+    having if nothing in the path could have rewritten it.
+    """
+    opener = opener or (lambda _p, host, port, t:
+                        socket.create_connection((host, port), timeout=t))
+    sock = opener(None, WHOAMI_HOST, 443, timeout)
+    try:
+        context = ssl.create_default_context()
+        sock = context.wrap_socket(sock, server_hostname=WHOAMI_HOST)
+        sock.sendall(b"GET / HTTP/1.1\r\nHost: " + WHOAMI_HOST.encode()
+                     + b"\r\nConnection: close\r\n\r\n")
+        data = b""
+        while len(data) < 4096:
+            piece = sock.recv(4096)
+            if not piece:
+                break
+            data += piece
+            if b"\r\n\r\n" in data and data.split(b"\r\n\r\n", 1)[1].strip():
+                break
+    except Exception as exc:                                   # noqa: BLE001
+        raise ProxyError("could not work out this machine's address — %s"
+                         % exc) from None
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    body = data.decode("utf-8", "replace").split("\r\n\r\n", 1)[-1].strip()
+    for line in reversed(body.splitlines()):
+        one = line.strip()
+        if one.count(".") == 3 and all(b.isdigit() and len(b) <= 3
+                                       for b in one.split(".")):
+            return one
+    raise ProxyError("the address service answered with something "
+                     "unexpected: %r" % body[:120])
+
+
+def where_am_i(timeout: float = DEFAULT_TIMEOUT, opener=None,
+               lookup=None, ptr=None) -> dict:
+    """Everything about the address THIS machine would send from.
+
+    So the app can say where it is rather than the person having to
+    remember a rule. The same answer wherever it runs: a laptop, a
+    Raspberry Pi, a rented box, the EC2 instance.
+    """
+    out = {"ip": "", "name": "", "homeish": False, "lists": [],
+           "ok": False, "error": "", "verdict": ""}
+    try:
+        out["ip"] = direct_exit_ip(timeout, opener)
+    except ProxyError as exc:
+        out["error"] = str(exc)
+        out["verdict"] = "could not tell"
+        return out
+    out["name"] = reverse_name(out["ip"], ptr)
+    out["homeish"] = looks_residential(out["name"])
+    out["lists"] = blocklist_status(out["ip"], lookup)
+
+    listed = [e for e in out["lists"] if e["state"] == LISTED]
+    unknown = [e for e in out["lists"] if e["state"] == NO_ANSWER]
+    if listed:
+        why = "; ".join(e["why"] for e in listed if e["why"])
+        out["verdict"] = ("LISTED on %s. Mail sent from here is scored "
+                          "against that.%s"
+                          % (", ".join(e["list"] for e in listed),
+                             " " + why if why else ""))
+    elif out["homeish"]:
+        out["ok"] = True
+        out["verdict"] = ("Not listed, but the name reads like a home "
+                          "line. Those get listed without warning, so "
+                          "check again before a big run.")
+    elif unknown:
+        out["ok"] = True
+        out["verdict"] = ("Nothing against it, though %s would not "
+                          "answer." % ", ".join(e["list"] for e in unknown))
+    else:
+        out["ok"] = True
+        out["verdict"] = "Clean on every list. Fine to send from here."
+    return out

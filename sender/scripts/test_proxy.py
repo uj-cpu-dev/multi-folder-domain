@@ -711,6 +711,57 @@ def main() -> int:
     ok("which tells you it is worth asking the provider about 465",
        "NOT mail" in said and "clean" in said, said)
 
+    print("\n\033[1mWHERE AM I SENDING FROM\033[0m")
+
+    def fake_where(ip, name, codes=None):
+        return P.where_am_i(
+            opener=lambda _p, h, prt, t: (_ for _ in ()).throw(
+                OSError("no network")) if ip is None else None,
+            lookup=lambda q: (q, [], codes[q.split(".", 4)[-1]])
+            if codes and q.split(".", 4)[-1] in codes
+            else (_ for _ in ()).throw(socket.gaierror(-2, "x")),
+            ptr=lambda _ip: (name, [], [ip]) if name else (_ for _ in ()).throw(
+                socket.herror("none")))
+
+    saved = P.direct_exit_ip
+    try:
+        P.direct_exit_ip = lambda *a, **k: "3.232.80.106"
+        got = fake_where("3.232.80.106",
+                         "ec2-3-232-80-106.compute-1.amazonaws.com")
+        ok("a clean datacentre address is fine to send from",
+           got["ok"] and "Fine to send from here" in got["verdict"], got)
+        ok("and it is not mistaken for a home line",
+           got["homeish"] is False, got["name"])
+
+        got = fake_where("86.12.3.4", "cpe-86-12-3-4.res.example.net")
+        ok("a home-looking address is flagged even when not listed",
+           got["homeish"] and "home line" in got["verdict"], got["verdict"])
+
+        got = fake_where("86.12.3.4", "cpe-86-12-3-4.res.example.net",
+                         {"zen.spamhaus.org": ["127.0.0.10"]})
+        ok("a listed address is not called fine",
+           not got["ok"] and "LISTED" in got["verdict"], got["verdict"])
+        ok("and the verdict names the list",
+           "Spamhaus" in got["verdict"], got["verdict"])
+        ok("and explains the PBL in words",
+           "home or dynamic" in got["verdict"], got["verdict"])
+
+        got = fake_where("1.2.3.4", "", {"zen.spamhaus.org":
+                                         ["127.255.255.254"]})
+        ok("a refused lookup is not dressed up as clean",
+           "would not answer" in got["verdict"], got["verdict"])
+        ok("but it does not block sending either",
+           got["ok"] is True, got)
+
+        P.direct_exit_ip = lambda *a, **k: (_ for _ in ()).throw(
+            P.ProxyError("no route out"))
+        got = P.where_am_i()
+        ok("no network at all says so plainly, and does not crash",
+           got["verdict"] == "could not tell" and "no route out" in
+           got["error"], got)
+    finally:
+        P.direct_exit_ip = saved
+
     print("\n\033[1m%d passed, %d failed\033[0m" % (PASS, FAIL))
     return 1 if FAIL else 0
 

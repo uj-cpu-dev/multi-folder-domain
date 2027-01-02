@@ -193,6 +193,31 @@ class Budget:
 
         start = _minutes(_require(cfg, "windowStart"), "windowStart")
         end = _minutes(_require(cfg, "windowEnd"), "windowEnd")
+        # Per-sender hours, when a domain wants its own. Validated here
+        # rather than at send time: a typo in one domain's hours should
+        # stop the container at startup like every other config mistake,
+        # not go unnoticed until that domain's first send of the day.
+        for name, entry in (cfg.get("senders") or {}).items():
+            has_start = "windowStart" in (entry or {})
+            has_end = "windowEnd" in (entry or {})
+            if not has_start and not has_end:
+                continue
+            if has_start != has_end:
+                raise ConfigError(
+                    f"sender {name!r} has only one of 'windowStart' and "
+                    "'windowEnd'. Give both, or neither and it uses the "
+                    f"global {cfg['windowStart']}-{cfg['windowEnd']}.")
+            own_start = _minutes(entry["windowStart"],
+                                 f"{name}.windowStart")
+            own_end = _minutes(entry["windowEnd"], f"{name}.windowEnd")
+            if own_start >= own_end:
+                raise ConfigError(
+                    f"sender {name!r}: 'windowStart' ({entry['windowStart']}) "
+                    f"must be before 'windowEnd' ({entry['windowEnd']}). A "
+                    "window that wraps midnight would put one day's sending "
+                    "into two.")
+            entry["_start"] = own_start
+            entry["_end"] = own_end
         if start >= end:
             raise ConfigError(
                 f"'windowStart' ({cfg['windowStart']}) must be before 'windowEnd' "
@@ -469,7 +494,17 @@ class Budget:
 
     # ── the clock ────────────────────────────────────────────────────
 
-    def window_state(self, now: datetime) -> tuple[bool, str, str]:
+    def sender_window(self, sender: str = "") -> tuple:
+        """This domain's hours, or the global ones. (start, end, text)."""
+        entry = (self.cfg.get("senders") or {}).get(sender or "") or {}
+        if "_start" in entry and "_end" in entry:
+            return (entry["_start"], entry["_end"],
+                    "%s-%s" % (entry["windowStart"], entry["windowEnd"]))
+        return (self.cfg["_start"], self.cfg["_end"],
+                "%s-%s" % (self.cfg["windowStart"], self.cfg["windowEnd"]))
+
+    def window_state(self, now: datetime,
+                     sender: str = "") -> tuple[bool, str, str]:
         """Does the clock allow a send right now, and if not, why not.
 
         -> (allowed, code, detail)
@@ -494,14 +529,14 @@ class Budget:
             )
 
         local = now.astimezone(self.tz)
-        window = f"{self.cfg['windowStart']}-{self.cfg['windowEnd']}"
+        start, end, window = self.sender_window(sender)
 
         if local.isoweekday() not in self.cfg["sendDays"]:
             return (False, NOT_A_SEND_DAY,
                     f"{local.strftime('%A')} is not a sending day")
 
         minute = local.hour * 60 + local.minute
-        if not (self.cfg["_start"] <= minute < self.cfg["_end"]):
+        if not (start <= minute < end):
             return (False, OUTSIDE_WINDOW,
                     f"{local.strftime('%H:%M')} is outside {window}")
 
@@ -518,6 +553,19 @@ class Budget:
         else:
             spell = ", ".join(names[d] for d in days)
         return f"{spell} {self.cfg['windowStart']}-{self.cfg['windowEnd']}"
+
+    def window_text_for(self, sender: str = "") -> str:
+        """The same, for one domain, saying so when it differs."""
+        names = {1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu",
+                 5: "Fri", 6: "Sat", 7: "Sun"}
+        days = self.cfg["sendDays"]
+        if len(days) > 1 and days == list(range(days[0], days[-1] + 1)):
+            spell = f"{names[days[0]]}-{names[days[-1]]}"
+        else:
+            spell = ", ".join(names[d] for d in days)
+        _s, _e, window = self.sender_window(sender)
+        own = (_s, _e) != (self.cfg["_start"], self.cfg["_end"])
+        return f"{spell} {window}" + (" (its own hours)" if own else "")
 
     # ── the claim ────────────────────────────────────────────────────
 
@@ -570,7 +618,7 @@ class Budget:
         # whatever the caller claims.
         own = test_copy and recipient in self.cfg["testRecipients"]
         if not own:
-            allowed, why, detail = self.window_state(now)
+            allowed, why, detail = self.window_state(now, sender)
             if not allowed:
                 return Claim(False, why, detail=detail)
 
@@ -1093,6 +1141,35 @@ class Budget:
                 "armed_at": r[3], "day": day, "paused": bool(r[4])}
 
     # ----------------------------------------------------- proxies
+
+    def tested_today(self, sender: str, now: datetime) -> bool:
+        """Has a test copy gone out for this domain today?
+
+        Not the same question as "are we in test mode". One is a setting
+        in sender.json; this is a task, and it is the one worth a line
+        on the page, because it changes during the day and the setting
+        does not.
+        """
+        day = now.astimezone(self.tz).strftime("%Y-%m-%d")
+        row = self._db.execute(
+            "select 1 from send_log where sender = ? and kind = 'test'"
+            "   and status = 'sent' and local_day = ? limit 1",
+            (sender, day)).fetchone()
+        return row is not None
+
+    def list_suppressed(self, limit: int = 500) -> list:
+        """Everyone who will never be written to again, newest first.
+
+        With a way to see them, because the paste box is otherwise a
+        one-way door: one wrong address and a real vendor is silently
+        dropped from every list, for ever, with nothing to show for it.
+        """
+        return [{"address": r[0], "added_at": r[1] or "",
+                 "reason": r[2] or ""}
+                for r in self._db.execute(
+                    "select address, added_at, reason from suppressed"
+                    " order by added_at desc, address limit ?",
+                    (max(1, int(limit)),))]
 
     # ------------------------------------------------- bounces
 

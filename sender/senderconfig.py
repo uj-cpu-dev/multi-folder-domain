@@ -70,7 +70,7 @@ KNOWN_KEYS = frozenset({
 # wrong until mail goes out from it.
 SENDER_KEYS = frozenset({
     "domain", "mailbox", "fromName", "passwordEnv", "dailyCap", "hourlyLimit",
-    "message",
+    "message", "windowStart", "windowEnd",
 })
 
 # Inside the image. Overridable for tests and for running it locally.

@@ -461,22 +461,31 @@ ok("test copies are labelled", "test copy" in page, "")
 ok("and counted in a sentence above the table",
    "test copies" in page or "is a test copy" in page, "")
 
-print("\n\033[1mTHE RIBBON TELLS THE TRUTH ABOUT THE MODE\033[0m")
-# It used to say "sends only to testRecipients" whatever the mode was.
-# In live mode that is a reassurance that is false, on the page that
-# can mail strangers.
+print("\n\033[1mTHE MODE IS TOLD QUIETLY, EXCEPT WHEN IT IS LIVE\033[0m")
+# The full-width banner used to say "only testRecipients" every hour of
+# every day, which is how a banner stops being read — and Compose says
+# it again at the moment it matters. So in TEST mode it is gone and the
+# sidebar carries it.
+#
+# LIVE keeps its banner, and must: "this reaches real strangers" is the
+# one state that may never be quiet.
 status, page = get("/")
 live = ledger.cfg["mode"] == "live"
 if live:
-    ok("live mode says LIVE", "LIVE." in page, "")
+    ok("live mode still shouts", "LIVE." in page, "")
     ok("and does not claim to be limited to testRecipients",
        "Nothing can reach anyone except" not in page, "")
+    ok("the banner is styled for live", "r-live" in page, "")
 else:
-    ok("test mode says so", "Test mode." in page, "")
-    ok("and says what that means",
-       "except the addresses in testRecipients" in page, "")
-ok("the ribbon is styled for the mode it is in",
-   ("r-live" if live else "r-test") in page, "")
+    ok("test mode does not put a banner across the page",
+       "Nothing can reach anyone except" not in page,
+       "the full-width test banner should be gone")
+    ok("but the sidebar still says which mode it is in",
+       "test mode" in page, "")
+    ok("the sidebar says what that means",
+       "only testRecipients" in page, "")
+    ok("and whether today's test copy is still owed",
+       "test copy" in page and "today" in page, "")
 
 print("\n\033[1mTHE DOMAIN YOU ARE IN IS REAL, NOT A LABEL\033[0m")
 # An empty domain= is how the URL says "no domain". Without it the
